@@ -1,0 +1,97 @@
+# ============================================
+# MQTT-LOGGING: alle 10 s ein Datensatz als JSON auf raeucherofen/training/data
+# (bei mir schreibt ein Collector die Daten in eine MongoDB).
+# Feldnamen wie bisher; entfallene Funktionen (Kalibrierung, Heat-Loss,
+# Max-Power, PSRAM) sind raus, neue Felder am Ende.
+# Hinweis: heizung_energie_kwh ist ab FW 2026.10.11-2 wirklich kWh (vorher Wh).
+# ============================================
+mqtt:
+  id: mqtt_client
+  broker: !secret mqtt_broker
+  port: 1883
+  username: !secret mqtt_user
+  password: !secret mqtt_password
+  discovery: false
+  reboot_timeout: 0s  # kein Neustart, wenn der Broker weg ist
+  on_connect:
+    - logger.log: "MQTT verbunden (MongoDB-Logging aktiv)"
+  on_disconnect:
+    - logger.log: "MQTT getrennt"
+
+interval:
+  - interval: 10s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              auto t = id(sntp_time).now();
+              return t.is_valid() && t.timestamp > 1577836800 && id(mqtt_client).is_connected();
+          then:
+            - mqtt.publish_json:
+                topic: raeucherofen/training/data
+                payload: |-
+                  root["timestamp"] = id(sntp_time).now().timestamp;
+                  root["fw_version"] = "${fw_version}";
+
+                  root["temp_oben"] = id(temp_garraum_oben).state;
+                  root["temp_unten"] = id(temp_garraum_unten).state;
+                  root["temp_mittel"] = id(temp_garraum_mittel).state;
+                  root["temp_schichtung"] = id(temp_schichtung).state;
+                  root["feuchte_garraum"] = id(humidity_garraum).state;
+                  root["temp_aussen"] = id(temp_aussen).state;
+                  root["feuchte_aussen"] = id(humidity_aussen).state;
+                  root["luftdruck"] = id(luftdruck).state;
+
+                  root["temp_rg"] = id(temp_rauch).state;
+                  root["rauch_aktiv"] = id(programm_phase) == 1;
+                  root["rg_was_hot"] = id(rg_war_heiss);
+
+                  root["temp_soll"] = id(pid_controller).target_temperature;
+                  root["betriebsart"] = id(betriebsart_switch).state ? 1 : 0;
+
+                  root["heizung_output_prozent"] = id(heizung_ist) * 100.0f;
+                  root["heizung_real_watt"] = id(pzem_power).state;
+                  root["heizung_real_ampere"] = id(pzem_current).state;
+                  root["heizung_real_volt"] = id(pzem_voltage).state;
+                  root["heizung_real_prozent"] = id(pzem_power).state / id(heizleistung_nenn_number).state * 100.0f;
+                  root["heizung_energie_kwh"] = id(pzem_energy).state;
+                  root["heizung_energie_delta_wh"] = id(energy_delta_10s).state;
+                  root["netz_frequenz"] = id(pzem_frequency).state;
+                  root["leistungsfaktor"] = id(pzem_power_factor).state;
+
+                  root["luefter_level_prozent"] = std::max(id(luefter_ist), 0.0f) * 100.0f;
+                  root["klappe_position_grad"] = std::max(id(klappe_ist), 0.0f);
+                  root["pumpe_level_prozent"] = std::max(id(pumpe_ist), 0.0f) * 100.0f;
+                  root["klappe_override_aktiv"] = id(damper_override_number).state >= 0;
+                  root["klappe_override_position"] = id(damper_override_number).state;
+                  root["luefter_override_aktiv"] = id(fan_override_number).state >= 0;
+                  root["luefter_override_level"] = id(fan_override_number).state;
+
+                  root["profile_id"] = (int) id(profile_select).active_index().value_or(0);
+                  root["regelung_aktiv"] = id(regelung_an);
+                  root["pid_error"] = id(pid_controller).target_temperature - id(temp_garraum_mittel).state;
+                  root["pid_output_prozent"] = id(heizung_ist) * 100.0f;
+
+                  root["smoke_timer_active"] = id(programm_phase) > 0;
+                  root["smoke_phase"] = id(programm_phase);
+                  root["smoke_duration_hours"] = id(smoke_duration).state;
+                  root["smoke_nachraeuchern_min"] = id(smoke_nachraeuchern_zeit).state;
+                  root["smoke_spuelen_min"] = id(smoke_spuelen_zeit).state;
+                  root["smoke_remaining_hours"] = id(smoke_remaining_time).state;
+                  root["smoke_progress_percent"] = id(smoke_progress).state;
+
+                  root["free_heap_kb"] = id(free_heap).state;
+                  root["wifi_signal_db"] = id(wifi_signal_db).state;
+                  root["wifi_signal_percent"] = id(wifi_signal_percent).state;
+                  root["loop_time_ms"] = id(loop_time).state;
+                  root["uptime_seconds"] = id(uptime_sensor).state;
+
+                  // neu ab 2026.10.11-2
+                  root["pid_anforderung_prozent"] = id(pid_anforderung) * 100.0f;
+                  root["heizleistung_nenn_w"] = id(heizleistung_nenn_number).state;
+                  root["heizung_max_prozent"] = id(heizung_max_number).state;
+                  root["abs_feuchte_garraum"] = id(abs_feuchte_garraum).state;
+                  root["abs_feuchte_aussen"] = id(abs_feuchte_aussen).state;
+                  root["safety_lockout"] = id(safety_lockout);
+                  root["safety_code"] = id(safety_code);
+                  root["heizung_stoerung"] = id(heizung_stoerung);

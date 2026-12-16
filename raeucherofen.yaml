@@ -1,0 +1,55 @@
+# ============================================
+# RÄUCHEROFEN — Einstieg
+#
+# Bauen + flashen (Dev-PC):   esphome run raeucherofen.yaml
+# Nur bauen:                  esphome compile raeucherofen.yaml
+# Config-Hash nachrechnen:    esphome config-hash raeucherofen.yaml
+#   (muss mit dem Sensor "ESPHome Version" auf dem Gerät übereinstimmen)
+#
+# Bei JEDER Änderung fw_version hochzählen und CHANGELOG.md pflegen.
+# Verdrahtung: doku/verdrahtung.html
+# ============================================
+substitutions:
+  fw_version: "2026.10.13-1"
+  fw_notes: "Klappe beim Heizen: Mindestöffnung für die PTC-Zuluftheizung"
+
+  geraet_name: rauchertest2     # NICHT ändern: HA-Entity-IDs hängen daran
+  geraet_anzeige: Räucherofen
+
+  # --- Pins ESP32-S3-DevKitC-1 (unverändert zum Breadboard-Aufbau) ---
+  pin_onewire: GPIO4
+  pin_heizung: GPIO5
+  pin_luefter: GPIO6
+  pin_pumpe: GPIO7
+  pin_i2c_sda: GPIO8
+  pin_i2c_scl: GPIO9
+  pin_spi_cs: GPIO10
+  pin_spi_mosi: GPIO11
+  pin_spi_miso: GPIO12
+  pin_spi_clk: GPIO13
+  pin_pzem_rx: GPIO16
+  pin_pzem_tx: GPIO17
+  pin_servo: GPIO18
+
+  # --- Hardware ---
+  ds18b20_oben: "0x600416a46b14ff28"
+  ds18b20_unten: "0x003ce104579ecb28"
+  max31865_rref: "4680Ω"        # Aufdruck auf dem Board prüfen (Adafruit PT1000-Board: 4300 Ω)
+  luefter_invertiert: "false"   # "true" beim Open-Drain-Treiber (2N7002) im Neuaufbau
+  heizleistung_nenn: "600"      # W, Startwert der Number "Heizleistung Nennwert"
+  servo_bereich: "270.0"        # MS24 = 270°-Servo
+  heizung_periode: 10s          # slow_pwm-Periode für das SSR
+
+  # --- Ablauf ---
+  pumpe_level: "0.85"           # Luftpumpe Rauchgenerator in Phase 1
+  rg_bereit: "60.0"             # °C: ab hier glimmt der Rauchgenerator → Klappe auf
+  rg_aus: "55.0"                # °C: darunter gilt er als ausgegangen (Hysterese)
+
+packages:
+  basis: !include pakete/basis.yaml
+  hardware: !include pakete/hardware.yaml
+  sicherheit: !include pakete/sicherheit.yaml
+  regelung: !include pakete/regelung.yaml
+  bedienung: !include pakete/bedienung.yaml
+  # MongoDB-Trainingsdaten über MQTT. Auskommentieren = kein MQTT.
+  mqtt_logging: !include pakete/mqtt_logging.yaml

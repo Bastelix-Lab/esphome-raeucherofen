@@ -1,0 +1,522 @@
+# ============================================
+# REGELUNG: PID, Programm-Ablauf, Lüfter/Klappe/Pumpe
+#
+# Der Regel-Takt (alle 2 s) ist der EINZIGE Schreiber für Lüfter, Klappe
+# und Pumpe. Die Heizung schreibt der PID über heizung_pid_out.
+# Overrides (Number ≥ 0) haben immer Vorrang, unter 0 (−5) = Automatik.
+# Ausnahme: Solange geheizt wird, öffnet die Klappe mindestens auf "Klappe beim Heizen"
+# (PTC-Zuluftheizung bläst Außenluft ein, die Klappe ist der einzige Auslass).
+#
+# Programm (Schalter "Rauchgenerator", in HA "Räucherprogramm"):
+#   Start schaltet die Heizung (Regelung) mit ein, das Ende schaltet sie aus.
+#   Phase 1 RÄUCHERN      Pumpe an, Klappe 45° sobald RG glimmt
+#   Phase 2 kalt: NACHRÄUCHERN  Pumpe aus, Klappe 45°, Lüfter 50 %
+#           heiß: GAREN         Pumpe aus, Klappe/Lüfter nur nach Temperatur/Feuchte
+#   Phase 3 SPÜLEN        Klappe 90°, Lüfter 100 %, Heizung pausiert
+#   danach: Heizung AUS, Overrides zurück auf Auto
+# ============================================
+globals:
+  - id: regelung_an
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: programm_phase      # 0 = aus, 1 Räuchern, 2 Nachräuchern, 3 Spülen
+    type: int
+    restore_value: no
+    initial_value: '0'
+  - id: phase_start_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: programm_lief       # für die Meldung "durch Neustart abgebrochen"
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: programm_unterbrochen
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: rg_war_heiss
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: soll_sync           # Abgleich Number "Solltemperatur" <-> Climate
+    type: float
+    restore_value: no
+    initial_value: 'NAN'
+  # aktuell geschriebene Stellwerte
+  - id: klappe_ist
+    type: float
+    restore_value: no
+    initial_value: '-1000.0'  # erzwingt Schreiben im ersten Takt
+  - id: luefter_ist
+    type: float
+    restore_value: no
+    initial_value: '-1.0'
+  - id: pumpe_ist
+    type: float
+    restore_value: no
+    initial_value: '-1.0'
+  - id: heizung_ist         # tatsächlich ans SSR gegebener Stellgrad 0..1
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+  - id: pid_anforderung     # PID-Ausgang vor Begrenzung 0..1
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+
+# ------------------------------------------
+# PID: Ausgang läuft über ein Gate (Lockout, Regelung aus, Max-Leistung)
+# ------------------------------------------
+output:
+  - platform: template
+    id: heizung_pid_out
+    type: float
+    write_action:
+      - lambda: |-
+          float anforderung = std::isnan(state) ? 0.0f : clamp(state, 0.0f, 1.0f);
+          id(pid_anforderung) = anforderung;
+          float max_anteil = id(heizung_max_number).has_state() ? id(heizung_max_number).state / 100.0f : 1.0f;
+          float stufe = anforderung * max_anteil;
+          if (id(safety_lockout) || !id(regelung_an) || id(programm_phase) == 3) stufe = 0.0f;
+          id(heizung_ist) = stufe;
+          id(heizung_ssr).set_level(stufe);
+
+climate:
+  - platform: pid
+    id: pid_controller
+    name: "PID Temperatur-Regelung"
+    sensor: temp_garraum_mittel
+    default_target_temperature: 25°C
+    heat_output: heizung_pid_out
+    # Die Werte hier sind nur Platzhalter: Der Regel-Takt setzt Kp/Ki/Kd
+    # laufend aus den Numbers (Kalt- bzw. Heiß-Satz).
+    control_parameters:
+      kp: 0.40
+      ki: 0.0027
+      kd: 3.3
+      output_averaging_samples: 5
+      derivative_averaging_samples: 5
+      min_integral: 0.0
+      max_integral: 1.0   # war 0.3: hat die Leistung nahe Sollwert künstlich gedeckelt
+    deadband_parameters:
+      threshold_high: 0.3°C
+      threshold_low: -0.3°C
+      kp_multiplier: 0.0
+      ki_multiplier: 0.0
+      kd_multiplier: 0.0
+      deadband_output_averaging_samples: 15
+    visual:
+      min_temperature: 15°C
+      max_temperature: 100°C
+      temperature_step: 0.5°C
+
+# ------------------------------------------
+# Regel-Takt
+# ------------------------------------------
+interval:
+  - interval: 2s
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+          const bool lockout = id(safety_lockout);
+
+          // ===== 1) Programm-Phasen =====
+          int ph = id(programm_phase);
+          if (ph > 0) {
+            float dauer_min = ph == 1 ? id(smoke_duration).state * 60.0f
+                            : ph == 2 ? id(smoke_nachraeuchern_zeit).state
+                                      : id(smoke_spuelen_zeit).state;
+            float vergangen_min = (now - id(phase_start_ms)) / 60000.0f;
+            if (vergangen_min >= dauer_min) {
+              if (ph < 3) {
+                id(programm_phase) = ph + 1;
+                id(phase_start_ms) = now;
+                const char *name = ph + 1 == 3 ? "Phase 3: Spülen (Heizung pausiert)"
+                                 : id(betriebsart_switch).state ? "Phase 2: Garen" : "Phase 2: Nachräuchern";
+                ESP_LOGI("programm", "%s", name);
+                id(letzte_meldung).publish_state(name);
+              } else {
+                id(programm_phase) = 0;
+                id(programm_lief) = false;
+                id(regelung_an) = false;
+                for (auto *n : {id(damper_override_number), id(fan_override_number), id(pump_manual_level)}) {
+                  auto c = n->make_call(); c.set_value(-5); c.perform();
+                }
+                ESP_LOGI("programm", "Programm fertig – Heizung AUS, Overrides auf Auto");
+                id(letzte_meldung).publish_state("Programm fertig – Heizung aus");
+              }
+            }
+          }
+          ph = id(programm_phase);
+          const bool automatik = (id(regelung_an) || ph > 0) && !lockout;
+
+          // ===== 2) Sollwert Number <-> Climate abgleichen =====
+          const float soll_num = id(target_temp_set).state;
+          const float soll_pid = id(pid_controller).target_temperature;
+          if (!std::isnan(soll_num)) {
+            if (std::isnan(id(soll_sync)) || std::fabs(soll_num - id(soll_sync)) > 0.01f) {
+              // Start oder Number geändert → an den PID
+              auto c = id(pid_controller).make_call(); c.set_target_temperature(soll_num); c.perform();
+              id(soll_sync) = soll_num;
+            } else if (!std::isnan(soll_pid) && std::fabs(soll_pid - id(soll_sync)) > 0.01f) {
+              // im Climate (HA-Thermostat) geändert → Number nachziehen
+              auto c = id(target_temp_set).make_call(); c.set_value(soll_pid); c.perform();
+              id(soll_sync) = soll_pid;
+            }
+          }
+          const float soll = id(pid_controller).target_temperature;
+          const float ist = id(temp_garraum_mittel).state;
+          const bool ist_ok = !std::isnan(ist);
+
+          // ===== 3) PID: Modus und Parametersatz =====
+          const bool heizen = id(regelung_an) && !lockout && ph != 3;  // beim Spülen nicht gegen den Lüfter anheizen
+          const auto modus = heizen ? climate::CLIMATE_MODE_HEAT : climate::CLIMATE_MODE_OFF;
+          if (id(pid_controller).mode != modus) {
+            auto c = id(pid_controller).make_call(); c.set_mode(modus); c.perform();
+          }
+          if (!heizen) {
+            // ESPHome rechnet den PID auch im Modus OFF weiter. Ohne Reset stünde der
+            // I-Anteil beim Einschalten schon auf max_integral → Überschwingen.
+            id(pid_controller).reset_integral_term();
+            if (id(heizung_ist) != 0.0f) {
+              id(heizung_ist) = 0.0f;
+              id(heizung_ssr).set_level(0.0f);
+            }
+          }
+          const bool heiss = id(betriebsart_switch).state;
+          const float kp = heiss ? id(pid_kp_heiss).state : id(pid_kp_kalt).state;
+          const float ki = heiss ? id(pid_ki_heiss).state : id(pid_ki_kalt).state;
+          const float kd = heiss ? id(pid_kd_heiss).state : id(pid_kd_kalt).state;
+          if (!std::isnan(kp) && kp != id(pid_controller).get_kp()) id(pid_controller).set_kp(kp);
+          if (!std::isnan(ki) && ki != id(pid_controller).get_ki()) id(pid_controller).set_ki(ki);
+          if (!std::isnan(kd) && kd != id(pid_controller).get_kd()) id(pid_controller).set_kd(kd);
+
+          // ===== 4) Rauchgenerator glimmt? (Hysterese) =====
+          const float t_rg = id(temp_rauch).state;
+          if (ph == 1 && !std::isnan(t_rg)) {
+            if (!id(rg_war_heiss) && t_rg > ${rg_bereit}) {
+              id(rg_war_heiss) = true;
+              ESP_LOGI("programm", "Rauchgenerator glimmt (%.0f °C)", t_rg);
+              id(letzte_meldung).publish_state("Rauchgenerator glimmt");
+            } else if (id(rg_war_heiss) && t_rg < ${rg_aus}) {
+              id(rg_war_heiss) = false;
+              ESP_LOGW("programm", "Rauchgenerator ausgegangen? (%.0f °C)", t_rg);
+              id(letzte_meldung).publish_state("Warnung: Rauchgenerator ausgegangen?");
+            }
+          } else if (ph != 1) {
+            id(rg_war_heiss) = false;
+          }
+
+          // ===== 5) Feuchte: lüften nur, wenn die Außenluft absolut trockener ist =====
+          const float rf_innen = id(humidity_garraum).state;
+          const float feuchte_diff = rf_innen - id(target_humidity_number).state;
+          const float ah_innen = id(abs_feuchte_garraum).state;
+          const float ah_aussen = id(abs_feuchte_aussen).state;
+          const bool kann_lueften = std::isnan(ah_innen) || std::isnan(ah_aussen) || ah_aussen < ah_innen - 0.5f;
+          const bool feuchte_aktiv = id(humidity_control_switch).state && !std::isnan(feuchte_diff) && kann_lueften;
+          // Kühlen per Klappe/Lüfter nur, wenn draußen wirklich kühler ist (Sommer-Kalträuchern)
+          const float t_aussen = id(temp_aussen).state;
+          const bool aussen_kuehler = std::isnan(t_aussen) || (ist_ok && t_aussen < ist - 1.0f);
+
+          // ===== 6) Klappe (Grad) =====
+          float klappe = 0.0f;
+          if (automatik) {
+            if (ph == 3) klappe = 90.0f;
+            else if (ph == 2 && !heiss) klappe = 45.0f;  // heiß: Garen, Klappe nach Temperatur/Feuchte
+            else if (ist_ok && ist > soll + 1.5f && aussen_kuehler) klappe = 90.0f;
+            else if (ph == 1) {
+              klappe = id(rg_war_heiss) ? 45.0f : 0.0f;
+              if (ist_ok && ist > soll + 0.5f && aussen_kuehler) klappe = std::min(45.0f + (ist - soll) * 10.0f, 90.0f);
+            } else if (feuchte_aktiv && feuchte_diff > 5.0f) {
+              klappe = feuchte_diff > 20.0f ? 70.0f : feuchte_diff > 15.0f ? 50.0f : feuchte_diff > 10.0f ? 35.0f : 20.0f;
+            }
+          }
+          const float klappe_ov = id(damper_override_number).state;
+          if (!std::isnan(klappe_ov) && klappe_ov >= 0.0f) klappe = klappe_ov;
+          // PTC-Zuluftheizung: Solange geheizt wird, braucht die eingeblasene Außenluft einen
+          // Auslass → nie weiter zu als "Klappe beim Heizen", auch nicht per Override.
+          const float klappe_min = id(klappe_heizen_number).state;
+          if (heizen && !std::isnan(klappe_min)) klappe = std::max(klappe, std::min(klappe_min, 90.0f));
+          if (std::fabs(klappe - id(klappe_ist)) >= 1.0f) {
+            id(klappe_servo).write(clamp(static_cast<float>(klappe / ${servo_bereich} * 2.0 - 1.0), -1.0f, 1.0f));
+            id(klappe_ist) = klappe;
+            ESP_LOGI("klappe", "%.0f°", klappe);
+          }
+
+          // ===== 7) Lüfter (0..1) =====
+          float luefter = 0.0f;
+          if (automatik) {
+            if (ph == 3) luefter = 1.0f;
+            else if (ph == 2 && !heiss) luefter = 0.5f;
+            else {
+              if (ph == 1) {
+                if (id(rg_war_heiss)) {
+                  luefter = (ist_ok && ist < soll - 1.0f) ? 0.0f : (ist_ok && ist > soll + 1.0f && aussen_kuehler) ? 0.6f : 0.3f;
+                }
+              } else if (ist_ok && aussen_kuehler) {
+                luefter = ist > soll + 2.0f ? 1.0f : ist > soll + 1.0f ? 0.5f : ist > soll + 0.5f ? 0.3f : 0.0f;
+              }
+              if (feuchte_aktiv) {
+                float lf = 0.0f;
+                if (ph == 1) lf = feuchte_diff > 10.0f ? 1.0f : feuchte_diff > 7.0f ? 0.6f : feuchte_diff > 3.0f ? 0.3f : 0.0f;
+                else         lf = feuchte_diff > 15.0f ? 1.0f : feuchte_diff > 10.0f ? 0.6f : feuchte_diff > 5.0f ? 0.3f : 0.0f;
+                luefter = std::max(luefter, lf);
+              }
+            }
+          }
+          const float luefter_ov = id(fan_override_number).state;
+          if (!std::isnan(luefter_ov) && luefter_ov >= 0.0f) luefter = luefter_ov / 100.0f;
+          if (std::fabs(luefter - id(luefter_ist)) > 0.005f) {
+            id(luefter_pwm).set_level(luefter);
+            id(luefter_ist) = luefter;
+            ESP_LOGI("luefter", "%.0f %%", luefter * 100.0f);
+          }
+
+          // ===== 8) Pumpe Rauchgenerator (0..1) =====
+          float pumpe = (ph == 1) ? ${pumpe_level} : 0.0f;
+          const float pumpe_ov = id(pump_manual_level).state;
+          if (!std::isnan(pumpe_ov) && pumpe_ov >= 0.0f) pumpe = pumpe_ov / 100.0f;
+          if (lockout) pumpe = 0.0f;
+          if (std::fabs(pumpe - id(pumpe_ist)) > 0.005f) {
+            id(pumpe_pwm).set_level(pumpe);
+            id(pumpe_ist) = pumpe;
+            ESP_LOGI("pumpe", "%.0f %%", pumpe * 100.0f);
+          }
+
+# ------------------------------------------
+# Abgeleitete Messwerte
+# ------------------------------------------
+sensor:
+  # Regelgröße: oben 60 % / unten 40 %, fällt ein Fühler aus, zählt der andere allein
+  - platform: template
+    name: "Garraum Temperatur Mittel"
+    id: temp_garraum_mittel
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 2
+    icon: mdi:thermometer-lines
+    update_interval: 2s
+    lambda: |-
+      const uint32_t now = millis();
+      const float o = id(temp_garraum_oben).state, u = id(temp_garraum_unten).state;
+      const bool o_ok = id(t_oben_ms)  != 0 && now - id(t_oben_ms)  < 30000 && !std::isnan(o);
+      const bool u_ok = id(t_unten_ms) != 0 && now - id(t_unten_ms) < 30000 && !std::isnan(u);
+      if (o_ok && u_ok) return o * 0.6f + u * 0.4f;
+      if (o_ok) return o;
+      if (u_ok) return u;
+      return NAN;
+
+  - platform: template
+    name: "Temperatur-Schichtung"
+    id: temp_schichtung
+    unit_of_measurement: "K"
+    state_class: measurement
+    accuracy_decimals: 1
+    icon: mdi:arrow-expand-vertical
+    update_interval: 5s
+    lambda: |-
+      const float o = id(temp_garraum_oben).state, u = id(temp_garraum_unten).state;
+      return (std::isnan(o) || std::isnan(u)) ? NAN : o - u;
+
+  # Absolute Feuchte (Magnus-Formel), g/m³
+  - platform: template
+    name: "Absolute Feuchte Garraum"
+    id: abs_feuchte_garraum
+    unit_of_measurement: "g/m³"
+    state_class: measurement
+    accuracy_decimals: 1
+    icon: mdi:water
+    update_interval: 10s
+    lambda: |-
+      const float t = id(sht31_temp_garraum).state, rf = id(humidity_garraum).state;
+      if (std::isnan(t) || std::isnan(rf)) return NAN;
+      return 216.7f * (rf / 100.0f * 6.112f * expf(17.62f * t / (243.12f + t))) / (273.15f + t);
+
+  - platform: template
+    name: "Absolute Feuchte Außen"
+    id: abs_feuchte_aussen
+    unit_of_measurement: "g/m³"
+    state_class: measurement
+    accuracy_decimals: 1
+    icon: mdi:water-outline
+    update_interval: 60s
+    lambda: |-
+      const float t = id(temp_aussen).state, rf = id(humidity_aussen).state;
+      if (std::isnan(t) || std::isnan(rf)) return NAN;
+      return 216.7f * (rf / 100.0f * 6.112f * expf(17.62f * t / (243.12f + t))) / (273.15f + t);
+
+  - platform: template
+    name: "Heizung Stellgrad"
+    id: heizung_stellgrad
+    unit_of_measurement: "%"
+    state_class: measurement
+    accuracy_decimals: 0
+    icon: mdi:radiator
+    update_interval: 10s
+    lambda: return id(heizung_ist) * 100.0f;
+
+  - platform: template
+    name: "Lüfter Aktuell"
+    id: current_fan_level_sensor
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    icon: mdi:fan
+    update_interval: 2s
+    lambda: return std::max(id(luefter_ist), 0.0f) * 100.0f;
+
+  - platform: template
+    name: "Klappe Position Aktuell"
+    id: current_damper_position_sensor
+    unit_of_measurement: "°"
+    accuracy_decimals: 0
+    icon: mdi:valve
+    update_interval: 2s
+    lambda: return std::max(id(klappe_ist), 0.0f);
+
+  - platform: template
+    name: "Pumpe Aktuell"
+    id: current_pump_level_sensor
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    icon: mdi:water-pump
+    update_interval: 2s
+    lambda: return std::max(id(pumpe_ist), 0.0f) * 100.0f;
+
+  # Restzeit des Programms (aktuelle Phase + folgende Phasen)
+  - platform: template
+    name: "Rauch Verbleibend"
+    id: smoke_remaining_time
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+    icon: mdi:clock-outline
+    update_interval: 30s
+    lambda: |-
+      const int ph = id(programm_phase);
+      if (ph == 0) return 0.0f;
+      const float d[4] = {0, id(smoke_duration).state * 60.0f, id(smoke_nachraeuchern_zeit).state, id(smoke_spuelen_zeit).state};
+      float rest = d[ph] - (millis() - id(phase_start_ms)) / 60000.0f;
+      for (int p = ph + 1; p <= 3; p++) rest += d[p];
+      return std::max(rest, 0.0f) / 60.0f;
+
+  - platform: template
+    name: "Rauch Fortschritt"
+    id: smoke_progress
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    icon: mdi:progress-clock
+    update_interval: 30s
+    lambda: |-
+      const int ph = id(programm_phase);
+      if (ph == 0) return 0.0f;
+      const float d[4] = {0, id(smoke_duration).state * 60.0f, id(smoke_nachraeuchern_zeit).state, id(smoke_spuelen_zeit).state};
+      const float gesamt = d[1] + d[2] + d[3];
+      if (gesamt <= 0) return 0.0f;
+      float fertig = (millis() - id(phase_start_ms)) / 60000.0f;
+      for (int p = 1; p < ph; p++) fertig += d[p];
+      return std::min(fertig / gesamt * 100.0f, 100.0f);
+
+binary_sensor:
+  - platform: template
+    name: "Rauchgenerator Aktiv"
+    id: rauch_status
+    icon: mdi:smoke
+    lambda: return id(programm_phase) == 1;
+
+  - platform: template
+    name: "Rauchgenerator glimmt"
+    icon: mdi:fire
+    lambda: return id(programm_phase) == 1 && id(rg_war_heiss);
+
+  # Phase 1 läuft seit >20 min, aber der Rauchgenerator glimmt nicht (nicht angegangen oder aus)
+  - platform: template
+    name: "Rauchgenerator aus"
+    icon: mdi:fire-off
+    device_class: problem
+    lambda: |-
+      return id(programm_phase) == 1 && !id(rg_war_heiss) && millis() - id(phase_start_ms) > 20UL * 60000UL;
+
+  - platform: template
+    name: "Regelung Läuft"
+    id: regelung_status
+    icon: mdi:power
+    device_class: running
+    lambda: return id(regelung_an);
+
+  - platform: template
+    name: "Programm unterbrochen"
+    icon: mdi:restart-alert
+    device_class: problem
+    lambda: return id(programm_unterbrochen);
+
+text_sensor:
+  - platform: template
+    name: "Betriebsart"
+    id: betriebsart_text
+    icon: mdi:fire
+    update_interval: 10s
+    lambda: |-
+      return {id(betriebsart_switch).state ? "Heißräuchern" : "Kalträuchern"};
+
+  - platform: template
+    name: "System Status"
+    icon: mdi:information
+    update_interval: 5s
+    lambda: |-
+      if (id(safety_lockout)) return {"Lockout"};
+      if (!id(regelung_an)) return {id(programm_phase) > 0 ? "Programm ohne Heizung" : "Heizung aus"};
+      if (id(programm_phase) == 3) return {"Spülen – Heizung pausiert"};
+      const float ist = id(temp_garraum_mittel).state;
+      if (std::isnan(ist)) return {"Kein Messwert"};
+      const float delta = ist - id(pid_controller).target_temperature;
+      if (std::fabs(delta) < 0.3f) return {"Stabil"};
+      if (std::fabs(delta) < 1.0f) return {"Regelnd"};
+      return {delta < 0.0f ? "Aufheizen" : "Zu warm"};
+
+  - platform: template
+    name: "Aktive PID-Parameter"
+    icon: mdi:tune
+    update_interval: 30s
+    lambda: |-
+      char buf[80];
+      snprintf(buf, sizeof(buf), "Kp:%.4f Ki:%.6f Kd:%.4f (%s)",
+               id(pid_controller).get_kp(), id(pid_controller).get_ki(), id(pid_controller).get_kd(),
+               id(betriebsart_switch).state ? "Heiß" : "Kalt");
+      return {buf};
+
+  - platform: template
+    name: "Rauch-Phase Status"
+    id: smoke_phase_status
+    icon: mdi:timer-sand
+    update_interval: 30s
+    lambda: |-
+      const float rest_h = id(smoke_remaining_time).state;
+      char buf[64];
+      switch (id(programm_phase)) {
+        case 1: snprintf(buf, sizeof(buf), "RÄUCHERN (%.1f h verbleibend)", rest_h); break;
+        case 2: snprintf(buf, sizeof(buf), "%s (%.0f min verbleibend)", id(betriebsart_switch).state ? "GAREN" : "NACHRÄUCHERN", rest_h * 60.0f); break;
+        case 3: snprintf(buf, sizeof(buf), "SPÜLEN, Heizung pausiert (%.0f min verbleibend)", rest_h * 60.0f); break;
+        default: return {"Inaktiv"};
+      }
+      return {buf};
+
+  # Uhrzeit, zu der das Programm fertig ist (für Planung und Telegram-Meldung beim Start)
+  - platform: template
+    name: "Programm fertig um"
+    id: programm_fertig_um
+    icon: mdi:clock-end
+    update_interval: 60s
+    lambda: |-
+      const int ph = id(programm_phase);
+      auto jetzt = id(sntp_time).now();
+      if (ph == 0 || !jetzt.is_valid()) return {"–"};
+      const float d[4] = {0, id(smoke_duration).state * 60.0f, id(smoke_nachraeuchern_zeit).state, id(smoke_spuelen_zeit).state};
+      float rest_min = d[ph] - (millis() - id(phase_start_ms)) / 60000.0f;
+      for (int p = ph + 1; p <= 3; p++) rest_min += d[p];
+      auto ende = ESPTime::from_epoch_local(jetzt.timestamp + (time_t) (std::max(rest_min, 0.0f) * 60.0f));
+      char buf[24];
+      ende.strftime(buf, sizeof(buf), "%H:%M");
+      if (ende.day_of_year != jetzt.day_of_year) return {std::string("morgen ") + buf};
+      return {std::string(buf)};

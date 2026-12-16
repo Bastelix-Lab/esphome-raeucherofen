@@ -1,0 +1,76 @@
+# Kopie der HA-Automationen (Stand 11.10.2026, FW 2026.10.11-5).
+# Live-Stand ist in HA; wiederherstellen per Einstellungen > Automationen > YAML.
+- id: raeucherofen_meldungen
+  alias: Räucherofen Meldungen
+  description: Telegram bei Lockout, Neustart im Programm, Rauchgenerator aus, Heizungsstörung, Fühlerausfall Programmstart
+    (mit Fertig-Uhrzeit) und Programmende (FW ab 2026.10.11-4)
+  triggers:
+  - trigger: state
+    entity_id: binary_sensor.garten_raucherofen_safety_lockout
+    to: 'on'
+    id: lockout
+  - trigger: state
+    entity_id: binary_sensor.garten_raucherofen_programm_unterbrochen
+    to: 'on'
+    id: unterbrochen
+  - trigger: state
+    entity_id: binary_sensor.garten_raucherofen_rauchgenerator_aus
+    to: 'on'
+    id: rg_aus
+  - trigger: state
+    entity_id: binary_sensor.garten_raucherofen_heizung_storung
+    to: 'on'
+    id: stoerung
+  - trigger: state
+    entity_id: binary_sensor.garten_raucherofen_fuhler_warnung
+    to: 'on'
+    for: 00:02:00
+    id: fuehler
+  - trigger: state
+    entity_id: sensor.garten_raucherofen_letzte_meldung
+    to: Programm fertig – Heizung aus
+    id: fertig
+  - trigger: state
+    entity_id: sensor.garten_raucherofen_letzte_meldung
+    to: Programm gestartet
+    id: start
+  actions:
+  - delay: 00:00:03
+  - action: notify.telegram_notifier
+    data:
+      title: '{% set t = {''lockout'':''🚨 Räucherofen LOCKOUT'',''unterbrochen'':''⚠️ Räucherofen neu gestartet'',''rg_aus'':''⚠️
+        Rauchgenerator aus'',''stoerung'':''⚠️ Räucherofen Heizung'',''fuehler'':''⚠️ Räucherofen Fühler'',''fertig'':''✅
+        Räucherofen fertig'',''start'':''🔥 Räucherofen gestartet''} %}{{ t.get(trigger.id, ''Räucherofen'') }}'
+      message: '{% if trigger.id == ''lockout'' %}{{ states(''sensor.garten_raucherofen_letzte_meldung'') }}. Heizung, Pumpe
+        und Lüfter sind aus, die Klappe ist zu. Ursache prüfen, dann im Dashboard quittieren und die Heizung neu starten.{%
+        elif trigger.id == ''unterbrochen'' %}Der Ofen ist während eines Programms neu gestartet. Das Programm wurde abgebrochen,
+        alles ist aus. Garraum: {{ states(''sensor.rauchertest2_garraum_temperatur_mittel'') | float(0) | round(1) }} °C.{%
+        elif trigger.id == ''rg_aus'' %}Der Rauchgenerator glimmt nicht (nicht angegangen oder ausgegangen). Späne/Pellets
+        prüfen. RG: {{ states(''sensor.rauchertest2_rauchgenerator_temperatur'') | float(0) | round(0) }} °C.{% elif trigger.id
+        == ''stoerung'' %}Die Heizung soll heizen, zieht aber kaum Strom. STB ausgelöst? Heizstab oder Sicherung prüfen.{%
+        elif trigger.id == ''fuehler'' %}{{ states(''sensor.garten_raucherofen_safety_grund'') }}. Geregelt wird mit dem verbleibenden
+        Fühler.{% elif trigger.id == ''fertig'' %}Das Räucherprogramm ist durch. Die Heizung ist aus. Garraum: {{ states(''sensor.rauchertest2_garraum_temperatur_mittel'')
+        | float(0) | round(1) }} °C.{% elif trigger.id == ''start'' %}{% set p = states(''select.rauchertest2_raucher_profil'')
+        %}{{ p ~ '', '' if p != ''Aus'' else '''' }}Soll {{ states(''number.rauchertest2_solltemperatur'') }} °C. Fertig um
+        {{ states(''sensor.garten_raucherofen_programm_fertig_um'') }}.{% endif %}'
+  mode: queued
+- id: raeucherofen_offline
+  alias: Räucherofen offline
+  description: Telegram, wenn der Räucherofen 5 min nicht erreichbar ist, während Programm oder Regelung liefen
+  triggers:
+  - trigger: state
+    entity_id:
+    - switch.rauchertest2_rauchgenerator
+    - switch.rauchertest2_auto_start_regelung
+    from: 'on'
+    to: unavailable
+    for: 00:05:00
+  actions:
+  - action: notify.telegram_notifier
+    data:
+      title: ⚠️ Räucherofen nicht erreichbar
+      message: Seit 5 Minuten keine Verbindung, während ein Programm oder die Regelung lief. Der Ofen regelt allein weiter.
+        WLAN und Strom prüfen.
+  - delay: 00:01:00
+  mode: single
+  max_exceeded: silent

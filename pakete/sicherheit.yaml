@@ -1,0 +1,250 @@
+# ============================================
+# SICHERHEIT: Watchdog, Lockout, Plausibilität
+#
+# Lockout = Heizung und Pumpe hart aus, Programm und Regelung gestoppt,
+# Lüfter aus, Klappe zu (keine Luftzufuhr bei möglichem Brand).
+# Beim Auslösen gehen alle Overrides auf Auto; danach lassen sich Lüfter/Klappe
+# bewusst wieder per Override bewegen (z. B. zum Lüften).
+# Der Lockout überlebt einen Neustart und muss quittiert werden.
+#
+# WICHTIG: Ein klebendes SSR kann Software nicht abschalten. Dafür gehört
+# ein Temperaturbegrenzer (STB/Klixon) in Reihe zur Heizung.
+#
+# Codes: 1 Übertemperatur Garraum   2 Garraum-Fühler ausgefallen
+#        3 Rauchgenerator-Übertemp. 4 Heizung zieht Strom ohne Ansteuerung
+#        5 NOTFALL-STOPP
+# ============================================
+globals:
+  - id: t_oben_ms        # letzter gültiger Messwert DS18B20 oben
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: t_unten_ms
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: safety_lockout
+    type: bool
+    restore_value: yes
+    initial_value: 'false'
+  - id: safety_code
+    type: int
+    restore_value: yes
+    initial_value: '0'
+  - id: heizung_aus_seit_ms   # seit wann die Heizung auf 0 steht
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: ssr_strom_seit_ms     # seit wann trotz 0 % Leistung gemessen wird
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+  - id: p_soll_mittel         # gleitende Mittel (~60 s) für die Heizungsprüfung
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+  - id: p_mess_mittel
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+  - id: heizung_stoerung
+    type: bool
+    restore_value: no
+    initial_value: 'false'
+  - id: pzem_ms               # letzter plausibler PZEM-Messwert
+    type: uint32_t
+    restore_value: no
+    initial_value: '0'
+
+script:
+  # Alles in den sicheren Zustand. Der Regel-Takt hält ihn danach.
+  - id: sicher_abschalten
+    mode: single
+    then:
+      - lambda: |-
+          id(regelung_an) = false;
+          id(programm_phase) = 0;
+          id(programm_lief) = false;
+          id(heizung_ist) = 0.0f;
+          id(heizung_ssr).set_level(0.0f);
+          id(pumpe_pwm).set_level(0.0f);
+          id(pumpe_ist) = 0.0f;
+          auto call = id(pid_controller).make_call();
+          call.set_mode(CLIMATE_MODE_OFF);
+          call.perform();
+
+  # Lockout auslösen (Grund-Code als Parameter)
+  - id: lockout_ausloesen
+    mode: queued
+    parameters:
+      code: int
+    then:
+      - lambda: |-
+          if (!id(safety_lockout)) {
+            id(safety_lockout) = true;
+            id(safety_code) = code;
+            ESP_LOGE("safety", "LOCKOUT, Code %d – Heizung/Pumpe aus, Programm gestoppt", code);
+            static const char *const texte[] = {"", "Übertemperatur Garraum", "Garraum-Fühler ausgefallen",
+              "Rauchgenerator Übertemperatur", "Heizung zieht Strom ohne Ansteuerung (SSR?)", "NOTFALL-STOPP"};
+            char buf[96];
+            snprintf(buf, sizeof(buf), "LOCKOUT %d: %s", code, (code >= 1 && code <= 5) ? texte[code] : "?");
+            id(letzte_meldung).publish_state(buf);
+            // Sicherheit vor Handbetrieb: Overrides zurück auf Auto (Lüfter aus, Klappe zu).
+            // Danach darf man bewusst neu übersteuern, z. B. zum Lüften.
+            for (auto *n : {id(damper_override_number), id(fan_override_number), id(pump_manual_level)}) {
+              auto c = n->make_call(); c.set_value(-5); c.perform();
+            }
+          }
+      - script.execute: sicher_abschalten
+      # Lockout sofort in den Flash (sonst bis zu 60 s Verzug, Stromausfall würde ihn löschen)
+      - lambda: global_preferences->sync();
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+          const bool boot_grace = now < 60000;
+
+          const bool oben_ok  = id(t_oben_ms)  != 0 && (now - id(t_oben_ms))  < 30000;
+          const bool unten_ok = id(t_unten_ms) != 0 && (now - id(t_unten_ms)) < 30000;
+          const float t_oben  = id(temp_garraum_oben).state;
+          const float t_unten = id(temp_garraum_unten).state;
+          const bool aktiv = id(regelung_an) || id(programm_phase) > 0;
+
+          // --- Heizungs-Bilanz (für Code 4 und Störungsmeldung) ---
+          const float nenn = id(heizleistung_nenn_number).state;
+          const bool pzem_ok = id(pzem_ms) != 0 && (now - id(pzem_ms)) < 10000 && !std::isnan(id(pzem_power).state);
+          const float p_mess = pzem_ok ? id(pzem_power).state : NAN;
+          if (id(heizung_ist) > 0.0f) {
+            id(heizung_aus_seit_ms) = 0;
+          } else if (id(heizung_aus_seit_ms) == 0) {
+            id(heizung_aus_seit_ms) = now;
+          }
+          if (pzem_ok && !std::isnan(nenn)) {
+            id(p_soll_mittel) += (id(heizung_ist) * nenn - id(p_soll_mittel)) / 60.0f;
+            id(p_mess_mittel) += (p_mess - id(p_mess_mittel)) / 60.0f;
+          }
+
+          if (id(safety_lockout)) {
+            // Lockout halten (falls irgendwo doch etwas einschaltet)
+            if (id(heizung_ist) > 0.0f || id(regelung_an) || id(programm_phase) > 0) {
+              id(sicher_abschalten).execute();
+            }
+            return;
+          }
+
+          int code = 0;
+          const float cutoff = id(max_temp_cutoff_number).state;
+          // 1) Übertemperatur Garraum – gilt immer, auch ohne laufende Regelung
+          if ((oben_ok && t_oben > cutoff) || (unten_ok && t_unten > cutoff)) {
+            ESP_LOGE("safety", "Übertemperatur Garraum: oben %.1f / unten %.1f > %.0f °C", t_oben, t_unten, cutoff);
+            code = 1;
+          }
+          // 2) Beide Garraum-Fühler ohne gültigen Wert, während geregelt oder geräuchert wird
+          else if (aktiv && !boot_grace && !oben_ok && !unten_ok) {
+            ESP_LOGE("safety", "Beide Garraum-Fühler seit >30 s ohne gültigen Wert");
+            code = 2;
+          }
+          // 3) Rauchgenerator-Übertemperatur
+          else if (id(temp_rauch).has_state() && !std::isnan(id(temp_rauch).state) &&
+                   id(temp_rauch).state > id(rg_max_temp_number).state) {
+            ESP_LOGE("safety", "Rauchgenerator %.0f °C > %.0f °C", id(temp_rauch).state, id(rg_max_temp_number).state);
+            code = 3;
+          }
+          // 4) Heizung seit >20 s auf 0, PZEM misst aber >50 W über 30 s → SSR klebt?
+          else {
+            const bool heizung_lange_aus = id(heizung_aus_seit_ms) != 0 && (now - id(heizung_aus_seit_ms)) > 20000;
+            if (heizung_lange_aus && pzem_ok && p_mess > 50.0f) {
+              if (id(ssr_strom_seit_ms) == 0) id(ssr_strom_seit_ms) = now;
+              if (now - id(ssr_strom_seit_ms) > 30000) {
+                ESP_LOGE("safety", "Heizung aus, PZEM misst aber %.0f W – SSR klebt?", p_mess);
+                code = 4;
+              }
+            } else {
+              id(ssr_strom_seit_ms) = 0;
+            }
+          }
+
+          if (code != 0) {
+            id(lockout_ausloesen).execute(code);
+            return;
+          }
+
+          // --- Warnung (kein Lockout): Heizung soll heizen, zieht aber kaum Strom ---
+          // z. B. STB ausgelöst, Heizstab defekt, PZEM-Wandler falsch herum
+          const float max_anteil = id(heizung_max_number).has_state() ? id(heizung_max_number).state / 100.0f : 1.0f;
+          const float p_max = nenn * max_anteil;  // was die Heizung bei 100 % Stellgrad maximal ziehen darf
+          if (pzem_ok && !std::isnan(nenn)) {
+            if (id(p_soll_mittel) > 0.3f * p_max && id(p_mess_mittel) < 0.25f * id(p_soll_mittel)) {
+              if (!id(heizung_stoerung)) {
+                ESP_LOGW("safety", "Heizung zieht kaum Strom (soll ~%.0f W, misst ~%.0f W)", id(p_soll_mittel), id(p_mess_mittel));
+                id(letzte_meldung).publish_state("Warnung: Heizung zieht kaum Strom (STB? Heizstab?)");
+              }
+              id(heizung_stoerung) = true;
+            } else if (id(p_soll_mittel) < 0.1f * p_max || id(p_mess_mittel) > 0.5f * id(p_soll_mittel)) {
+              id(heizung_stoerung) = false;
+            }
+          }
+
+binary_sensor:
+  - platform: template
+    name: "Safety-Lockout"
+    id: safety_lockout_status
+    icon: mdi:shield-alert
+    device_class: problem
+    lambda: return id(safety_lockout);
+
+  - platform: template
+    name: "Heizung Störung"
+    icon: mdi:radiator-off
+    device_class: problem
+    lambda: return id(heizung_stoerung);
+
+  - platform: template
+    name: "Fühler-Warnung"
+    icon: mdi:thermometer-alert
+    device_class: problem
+    lambda: |-
+      const uint32_t now = millis();
+      if (now < 60000) return false;
+      const bool oben_ok  = id(t_oben_ms)  != 0 && (now - id(t_oben_ms))  < 30000;
+      const bool unten_ok = id(t_unten_ms) != 0 && (now - id(t_unten_ms)) < 30000;
+      return !oben_ok || !unten_ok;
+
+text_sensor:
+  - platform: template
+    name: "Safety-Grund"
+    icon: mdi:shield-search
+    update_interval: 5s
+    lambda: |-
+      if (id(safety_lockout)) {
+        switch (id(safety_code)) {
+          case 1: return {"LOCKOUT: Übertemperatur Garraum"};
+          case 2: return {"LOCKOUT: Garraum-Fühler ausgefallen"};
+          case 3: return {"LOCKOUT: Rauchgenerator Übertemperatur"};
+          case 4: return {"LOCKOUT: Heizung zieht Strom ohne Ansteuerung (SSR?)"};
+          case 5: return {"LOCKOUT: NOTFALL-STOPP"};
+          default: return {"LOCKOUT"};
+        }
+      }
+      const uint32_t now = millis();
+      if (now > 60000) {
+        if (id(t_oben_ms) == 0 || now - id(t_oben_ms) > 30000) return {"Warnung: Fühler oben ohne Wert"};
+        if (id(t_unten_ms) == 0 || now - id(t_unten_ms) > 30000) return {"Warnung: Fühler unten ohne Wert"};
+      }
+      if (id(heizung_stoerung)) return {"Warnung: Heizung zieht kaum Strom (STB? Heizstab?)"};
+      if (id(programm_phase) == 1 && !id(rg_war_heiss) && now - id(phase_start_ms) > 20UL * 60000UL)
+        return {"Warnung: Rauchgenerator glimmt nicht"};
+      if (id(programm_unterbrochen)) return {"Hinweis: Programm durch Neustart abgebrochen"};
+      const float ist = id(temp_garraum_mittel).state, t_aussen = id(temp_aussen).state;
+      if ((id(regelung_an) || id(programm_phase) > 0) && ist > id(pid_controller).target_temperature + 1.5f &&
+          !std::isnan(t_aussen) && t_aussen >= ist - 1.0f)
+        return {"Hinweis: zu warm, außen nicht kühler – Kühlen nicht möglich"};
+      return {"OK"};
+
+  # Ereignisse, Ablehnungen und Fehler als Klartext (z. B. für HA-Benachrichtigungen)
+  - platform: template
+    name: "Letzte Meldung"
+    id: letzte_meldung
+    icon: mdi:message-alert

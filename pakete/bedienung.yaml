@@ -1,0 +1,525 @@
+# ============================================
+# BEDIENUNG: alles, was man in HA / auf der Webseite einstellt
+# Namen bewusst wie in der alten Firmware, damit Entity-IDs,
+# Verlauf und Dashboard erhalten bleiben.
+# ============================================
+
+# ------------------------------------------
+# Profile
+# Angewendet wird ein Profil nur bei Auswahl durch den Nutzer (set_action),
+# nicht beim Neustart. Es setzt Sollwerte, Zeiten, Betriebsart und
+# Feuchte-Regelung; danach kann man alles einzeln nachstellen.
+# ------------------------------------------
+select:
+  - platform: template
+    name: "Räucher-Profil"
+    id: profile_select
+    icon: mdi:food-variant
+    optimistic: true
+    restore_value: true
+    options:
+      - "Aus"
+      - "🥓 Schinken (Kalt)"
+      - "🍖 Salami (Kalt)"
+      - "🧀 Käse (Kalt)"
+      - "🌭 Knacker (Heiß)"
+      - "🐟 Lachs (Kalt)"
+      - "🐟 Stremellachs (Heiß)"
+    initial_option: "Aus"
+    set_action:
+      - lambda: |-
+          // temp °C, feuchte %, rauch h, nachräuchern min, spülen min, heiß
+          struct Profil { const char *name; float temp, feuchte, rauch_h, nach_min, spuel_min; bool heiss; };
+          static const Profil profile[] = {
+            {"🥓 Schinken (Kalt)",     20.0f, 75.0f, 10.0f, 30.0f, 60.0f, false},
+            {"🍖 Salami (Kalt)",       22.0f, 70.0f, 18.0f, 30.0f, 60.0f, false},
+            {"🧀 Käse (Kalt)",         18.0f, 65.0f,  4.0f, 20.0f, 45.0f, false},
+            {"🌭 Knacker (Heiß)",      75.0f, 80.0f,  2.5f, 15.0f, 30.0f, true},
+            {"🐟 Lachs (Kalt)",        25.0f, 60.0f,  7.0f, 30.0f, 60.0f, false},
+            {"🐟 Stremellachs (Heiß)", 60.0f, 70.0f,  5.0f, 20.0f, 45.0f, true},
+          };
+          for (const auto &p : profile) {
+            if (x != p.name) continue;
+            auto setze = [](number::Number *n, float v) { auto c = n->make_call(); c.set_value(v); c.perform(); };
+            setze(id(target_temp_set), p.temp);
+            setze(id(target_humidity_number), p.feuchte);
+            setze(id(smoke_duration), p.rauch_h);
+            setze(id(smoke_nachraeuchern_zeit), p.nach_min);
+            setze(id(smoke_spuelen_zeit), p.spuel_min);
+            if (p.heiss) id(betriebsart_switch).turn_on(); else id(betriebsart_switch).turn_off();
+            id(humidity_control_switch).turn_on();
+            ESP_LOGI("profil", "%s: %.0f °C, %.0f %%, %.1f h + %.0f + %.0f min, %s",
+                     p.name, p.temp, p.feuchte, p.rauch_h, p.nach_min, p.spuel_min, p.heiss ? "HEISS" : "KALT");
+            return;
+          }
+          ESP_LOGI("profil", "Kein Profil – Einstellungen bleiben, wie sie sind");
+
+text_sensor:
+  - platform: template
+    name: "Aktives Profil Info"
+    id: profile_info
+    icon: mdi:information
+    update_interval: 30s
+    lambda: |-
+      const auto p = id(profile_select).current_option();
+      if (p == "🥓 Schinken (Kalt)") return {"Schinken: 20°C, 75%, 8-12h"};
+      if (p == "🍖 Salami (Kalt)") return {"Salami: 22°C, 70%, 12-24h"};
+      if (p == "🧀 Käse (Kalt)") return {"Käse: 18°C, 65%, 3-6h"};
+      if (p == "🌭 Knacker (Heiß)") return {"Knacker: 75°C, 80%, 2-3h"};
+      if (p == "🐟 Lachs (Kalt)") return {"Lachs: 25°C, 60%, 6-8h"};
+      if (p == "🐟 Stremellachs (Heiß)") return {"Stremellachs: 60°C, 70%, 4-6h"};
+      return {"Kein Profil"};
+
+# ------------------------------------------
+# Schalter. Regelung und Programm spiegeln den internen Zustand (lambda),
+# damit HA nie etwas anderes zeigt, als tatsächlich läuft.
+# ------------------------------------------
+switch:
+  - platform: template
+    name: "Auto-Start Regelung"
+    id: auto_start_switch
+    icon: mdi:play-circle
+    lambda: return id(regelung_an);
+    turn_on_action:
+      - lambda: |-
+          if (id(safety_lockout)) {
+            ESP_LOGW("regelung", "Start abgelehnt: Safety-Lockout aktiv – erst Ursache beheben und quittieren");
+            id(letzte_meldung).publish_state("Heizung nicht gestartet: Lockout aktiv");
+            return;
+          }
+          id(pid_controller).reset_integral_term();
+          id(regelung_an) = true;
+          id(programm_unterbrochen) = false;
+          ESP_LOGI("regelung", "Regelung EIN");
+          id(letzte_meldung).publish_state("Heizung ein");
+    turn_off_action:
+      - lambda: |-
+          id(regelung_an) = false;
+          ESP_LOGI("regelung", "Regelung AUS");
+          id(letzte_meldung).publish_state("Heizung aus");
+
+  - platform: template
+    name: "Rauchgenerator"
+    id: rauch_switch
+    icon: mdi:smoke
+    lambda: return id(programm_phase) > 0;
+    turn_on_action:
+      - lambda: |-
+          if (id(safety_lockout)) {
+            ESP_LOGW("programm", "Start abgelehnt: Safety-Lockout aktiv");
+            id(letzte_meldung).publish_state("Programm nicht gestartet: Lockout aktiv");
+            return;
+          }
+          if (id(programm_phase) > 0) return;
+          id(programm_phase) = 1;
+          id(phase_start_ms) = millis();
+          id(programm_lief) = true;
+          id(programm_unterbrochen) = false;
+          // Programm startet die Heizung mit (das Programmende schaltet sie auch aus).
+          // Wer ohne Heizung räuchern will, schaltet "Heizung" danach von Hand aus.
+          if (!id(regelung_an)) {
+            id(pid_controller).reset_integral_term();
+            id(regelung_an) = true;
+          }
+          ESP_LOGI("programm", "START: %.1f h Räuchern, %.0f min Nachräuchern, %.0f min Spülen",
+                   id(smoke_duration).state, id(smoke_nachraeuchern_zeit).state, id(smoke_spuelen_zeit).state);
+          id(programm_fertig_um).update();
+          id(letzte_meldung).publish_state("Programm gestartet");
+          global_preferences->sync();  // "programm_lief" sofort sichern
+    turn_off_action:
+      - lambda: |-
+          if (id(programm_phase) == 0) return;
+          id(programm_phase) = 0;
+          id(programm_lief) = false;
+          ESP_LOGI("programm", "Programm von Hand gestoppt");
+          id(letzte_meldung).publish_state("Programm von Hand gestoppt");
+
+  - platform: template
+    name: "Feuchte-Regelung"
+    id: humidity_control_switch
+    icon: mdi:water-percent
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+  - platform: template
+    name: "Betriebsart (Kalt/Heiß)"   # an = Heiß (PID-Satz Heiß)
+    id: betriebsart_switch
+    icon: mdi:fire
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+
+# ------------------------------------------
+# Einstellungen
+# ------------------------------------------
+number:
+  - platform: template
+    name: "Solltemperatur"
+    id: target_temp_set
+    min_value: 15
+    max_value: 100
+    step: 0.5
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 25
+    icon: mdi:thermometer
+
+  - platform: template
+    name: "Ziel Luftfeuchtigkeit"
+    id: target_humidity_number
+    min_value: 40
+    max_value: 90
+    step: 1
+    unit_of_measurement: "%"
+    mode: slider
+    optimistic: true
+    restore_value: true
+    initial_value: 65
+    icon: mdi:water-percent
+
+  - platform: template
+    name: "Rauch Dauer"
+    id: smoke_duration
+    min_value: 0.5
+    max_value: 24
+    step: 0.5
+    unit_of_measurement: "h"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 4
+    icon: mdi:timer-outline
+
+  - platform: template
+    name: "Nachräucher-Zeit"   # Phase 2: kalt Nachräuchern, heiß Garen
+    id: smoke_nachraeuchern_zeit
+    min_value: 5
+    max_value: 180
+    step: 5
+    unit_of_measurement: "min"
+    mode: slider
+    optimistic: true
+    restore_value: true
+    initial_value: 30
+    icon: mdi:timer-sand
+
+  - platform: template
+    name: "Spül-Zeit"
+    id: smoke_spuelen_zeit
+    min_value: 15
+    max_value: 120
+    step: 5
+    unit_of_measurement: "min"
+    mode: slider
+    optimistic: true
+    restore_value: true
+    initial_value: 60
+    icon: mdi:air-filter
+
+  # Overrides: unter 0 = Automatik (−5, damit der Slider auf 0/45/90 einrastet).
+  # Beim Lockout gehen sie auf Auto; danach wirken Klappe/Lüfter wieder per Hand.
+  - platform: template
+    name: "Klappe Override"
+    id: damper_override_number
+    min_value: -5
+    max_value: 90
+    step: 5
+    unit_of_measurement: "°"
+    mode: slider
+    optimistic: true
+    initial_value: -5
+    icon: mdi:valve
+
+  - platform: template
+    name: "Lüfter Override"
+    id: fan_override_number
+    min_value: -5
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+    optimistic: true
+    initial_value: -5
+    icon: mdi:fan
+
+  - platform: template
+    name: "Pumpe Level"   # Override der Rauchgenerator-Pumpe, unter 0 = Automatik
+    id: pump_manual_level
+    min_value: -5
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+    optimistic: true
+    initial_value: -5
+    icon: mdi:water-pump
+
+  # PID-Sätze. Startwerte für 600 W (alte 2000-W-Werte ×3,3) – nur ein Anfang,
+  # sauber einstellen per Sprungversuch oder Button "PID Autotune".
+  - platform: template
+    name: "PID Kp (Kalt)"
+    id: pid_kp_kalt
+    min_value: 0.01
+    max_value: 5.0
+    step: 0.01
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0.40
+    entity_category: config
+  - platform: template
+    name: "PID Ki (Kalt)"
+    id: pid_ki_kalt
+    min_value: 0.0
+    max_value: 0.05
+    step: 0.0001
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0.0027
+    entity_category: config
+  - platform: template
+    name: "PID Kd (Kalt)"
+    id: pid_kd_kalt
+    min_value: 0.0
+    max_value: 50.0
+    step: 0.1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 3.3
+    entity_category: config
+  - platform: template
+    name: "PID Kp (Heiß)"
+    id: pid_kp_heiss
+    min_value: 0.01
+    max_value: 5.0
+    step: 0.01
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0.40
+    entity_category: config
+  - platform: template
+    name: "PID Ki (Heiß)"
+    id: pid_ki_heiss
+    min_value: 0.0
+    max_value: 0.05
+    step: 0.0001
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 0.0027
+    entity_category: config
+  - platform: template
+    name: "PID Kd (Heiß)"
+    id: pid_kd_heiss
+    min_value: 0.0
+    max_value: 50.0
+    step: 0.1
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 1.3
+    entity_category: config
+
+  # Heizung
+  - platform: template
+    name: "Heizleistung Nennwert"   # für Plausibilität und Logging, NICHT für die Regelung
+    id: heizleistung_nenn_number
+    min_value: 100
+    max_value: 3000
+    step: 50
+    unit_of_measurement: "W"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${heizleistung_nenn}
+    icon: mdi:radiator
+    entity_category: config
+
+  - platform: template
+    name: "Heizung Max-Leistung"
+    id: heizung_max_number
+    min_value: 10
+    max_value: 100
+    step: 5
+    unit_of_measurement: "%"
+    mode: slider
+    optimistic: true
+    restore_value: true
+    initial_value: 100
+    icon: mdi:speedometer
+    entity_category: config
+
+  # PTC-Zuluftheizung: Der Heizlüfter bläst Außenluft ein, die Klappe ist der einzige Auslass.
+  - platform: template
+    name: "Klappe beim Heizen"   # Mindestöffnung, solange die Heizung an ist
+    id: klappe_heizen_number
+    min_value: 0
+    max_value: 90
+    step: 5
+    unit_of_measurement: "°"
+    mode: slider
+    optimistic: true
+    restore_value: true
+    initial_value: 30
+    icon: mdi:valve-open
+    entity_category: config
+
+  # Sicherheit
+  - platform: template
+    name: "Max-Temp Cutoff"
+    id: max_temp_cutoff_number
+    min_value: 80
+    max_value: 125   # DS18B20 ist nur bis 125 °C spezifiziert
+    step: 1
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 110
+    icon: mdi:thermometer-alert
+    entity_category: config
+
+  - platform: template
+    name: "Rauchgenerator Max-Temp"
+    id: rg_max_temp_number
+    min_value: 150
+    max_value: 450
+    step: 5
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: 320   # Logdaten: max. 276 °C im normalen Rauchbetrieb
+    icon: mdi:fire-alert
+    entity_category: config
+
+# ------------------------------------------
+# Buttons
+# ------------------------------------------
+button:
+  - platform: template
+    name: "Safety-Lockout Reset"
+    id: reset_safety_lockout
+    icon: mdi:shield-refresh
+    on_press:
+      - lambda: |-
+          if (!id(safety_lockout)) {
+            ESP_LOGI("safety", "Reset gedrückt, aber kein Lockout aktiv");
+            id(letzte_meldung).publish_state("Kein Lockout aktiv");
+            return;
+          }
+          const uint32_t now = millis();
+          const float cutoff = id(max_temp_cutoff_number).state;
+          const float o = id(temp_garraum_oben).state, u = id(temp_garraum_unten).state;
+          const bool o_ok = id(t_oben_ms)  != 0 && now - id(t_oben_ms)  < 30000;
+          const bool u_ok = id(t_unten_ms) != 0 && now - id(t_unten_ms) < 30000;
+          const char *grund = nullptr;
+          if ((o_ok && o > cutoff - 5.0f) || (u_ok && u > cutoff - 5.0f)) grund = "Garraum noch zu heiß";
+          else if (!o_ok && !u_ok) grund = "kein Garraum-Fühler liefert Werte";
+          else if (!std::isnan(id(temp_rauch).state) && id(temp_rauch).state > id(rg_max_temp_number).state - 20.0f) grund = "Rauchgenerator noch zu heiß";
+          else if (id(pzem_ms) != 0 && now - id(pzem_ms) < 10000 && id(pzem_power).state > 50.0f) grund = "Heizkreis zieht noch Strom";
+          if (grund != nullptr) {
+            ESP_LOGW("safety", "Reset abgelehnt: %s", grund);
+            id(letzte_meldung).publish_state(std::string("Reset abgelehnt: ") + grund);
+            return;
+          }
+          id(safety_lockout) = false;
+          id(safety_code) = 0;
+          global_preferences->sync();
+          ESP_LOGW("safety", "Lockout quittiert");
+          id(letzte_meldung).publish_state("Lockout quittiert – Heizung bei Bedarf neu starten");
+
+  - platform: template
+    name: "Rauch-Timer Zurücksetzen"
+    id: reset_smoke_timer
+    icon: mdi:timer-refresh
+    on_press:
+      - lambda: |-
+          if (id(programm_phase) == 0) return;
+          id(programm_phase) = 1;
+          id(phase_start_ms) = millis();
+          ESP_LOGI("programm", "Timer zurückgesetzt – Phase 1 von vorn");
+          id(programm_fertig_um).update();
+          id(letzte_meldung).publish_state("Timer zurückgesetzt – Phase 1 von vorn");
+
+  - platform: template
+    name: "Sofort Spülen"
+    id: button_sofort_spuelen
+    icon: mdi:air-filter
+    on_press:
+      - lambda: |-
+          if (id(safety_lockout)) {
+            ESP_LOGW("programm", "Spülen abgelehnt: Lockout aktiv (Lüfter/Klappe per Override bedienen)");
+            id(letzte_meldung).publish_state("Spülen abgelehnt: Lockout aktiv – Klappe/Lüfter per Override");
+            return;
+          }
+          id(programm_phase) = 3;
+          id(phase_start_ms) = millis();
+          id(programm_lief) = true;
+          ESP_LOGI("programm", "SOFORT SPÜLEN: %.0f min", id(smoke_spuelen_zeit).state);
+          id(programm_fertig_um).update();
+          id(letzte_meldung).publish_state("Sofort Spülen gestartet");
+
+  - platform: template
+    name: "PID Zurücksetzen"
+    id: reset_pid
+    icon: mdi:restore
+    on_press:
+      - climate.pid.reset_integral_term: pid_controller
+      - logger.log: "PID: I-Anteil zurückgesetzt"
+
+  # Relais-Autotune: nur bei laufender Regelung, nahe am Sollwert, ohne Lüfter/Rauch.
+  # Ergebnis steht im Log (INFO) und muss von Hand in die PID-Numbers übertragen werden.
+  - platform: template
+    name: "PID Autotune"
+    icon: mdi:auto-fix
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            lambda: return id(regelung_an) && !id(safety_lockout);
+          then:
+            - climate.pid.autotune: pid_controller
+            - logger.log: "PID-Autotune gestartet – Ergebnis im Log"
+            - text_sensor.template.publish:
+                id: letzte_meldung
+                state: "PID-Autotune läuft – Ergebnis im Web-Log des ESP"
+          else:
+            - logger.log:
+                level: WARN
+                format: "Autotune nur bei laufender Regelung"
+            - text_sensor.template.publish:
+                id: letzte_meldung
+                state: "Autotune nur bei laufender Heizung"
+
+  - platform: template
+    name: "Energie-Zähler Zurücksetzen"
+    id: reset_energy_counter
+    icon: mdi:counter
+    on_press:
+      - lambda: |-
+          if (!id(pzem_energy).has_state()) {
+            ESP_LOGW("energie", "PZEM hat noch keinen Wert");
+            return;
+          }
+          id(energy_offset) = id(pzem_energy).state;
+          ESP_LOGI("energie", "Neuer Nullpunkt: %.3f kWh", id(energy_offset));
+
+  # Alles aus, Klappe zu, Lüfter aus. Muss mit "Safety-Lockout Reset" quittiert werden.
+  - platform: template
+    name: "NOTFALL-STOPP"
+    id: emergency_stop
+    icon: mdi:alert-octagon
+    on_press:
+      - lambda: |-
+          for (auto *n : {id(damper_override_number), id(fan_override_number), id(pump_manual_level)}) {
+            auto c = n->make_call(); c.set_value(-5); c.perform();
+          }
+          ESP_LOGW("safety", "NOTFALL-STOPP gedrückt");
+      - script.execute:
+          id: lockout_ausloesen
+          code: 5

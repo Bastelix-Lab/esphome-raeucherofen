@@ -1,0 +1,625 @@
+<title>Räucherofen Verdrahtung</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Semi+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: Schaltschrank-Doku. Oben ein breites Übersichtsblatt (SVG), darunter Klemmenliste, Baugruppen und Stückliste wie ein Datenblatt. */
+:root {
+  --paper: #f2f5f4;
+  --sheet: #fbfcfc;
+  --ink: #17212b;
+  --muted: #5a6670;
+  --rule: #cdd5d6;
+  --accent: #0f6b6e;
+  --accent-soft: #dcecec;
+  --hazard: #f2c200;
+  --hazard-ink: #1b1b1b;
+  --warn: #9a5b00;
+  --warn-soft: #fbefd6;
+  --ok: #2f7a3a;
+  --ok-soft: #e1f0e3;
+  --check: #8a3b8f;
+  --check-soft: #f2e4f3;
+  --w-l: #7a4a21;
+  --w-n: #2563b0;
+  --w-pe: #3f8f2a;
+  --w-pe2: #e3c21a;
+  --w-12: #c0392b;
+  --w-5: #d9822b;
+  --w-33: #a07800;
+  --w-sig: #6b4fa0;
+  --font-display: "Barlow Semi Condensed", "Arial Narrow", "Roboto Condensed", sans-serif;
+  --font-body: "Barlow", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #111617; --sheet: #172022; --ink: #e3e9ea; --muted: #9aa7ad; --rule: #2c3739;
+    --accent: #56b7b9; --accent-soft: #1b3233; --hazard: #e0b300; --hazard-ink: #111111;
+    --warn: #f0b860; --warn-soft: #33270f; --ok: #7cc489; --ok-soft: #17301b;
+    --check: #d59bd9; --check-soft: #2e1d30;
+    --w-l: #c08a55; --w-n: #63a2ea; --w-pe: #7cc45c; --w-pe2: #e3c21a;
+    --w-12: #ec6a5c; --w-5: #f2a85a; --w-33: #dbb440; --w-sig: #ad92e6;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #111617; --sheet: #172022; --ink: #e3e9ea; --muted: #9aa7ad; --rule: #2c3739;
+  --accent: #56b7b9; --accent-soft: #1b3233; --hazard: #e0b300; --hazard-ink: #111111;
+  --warn: #f0b860; --warn-soft: #33270f; --ok: #7cc489; --ok-soft: #17301b;
+  --check: #d59bd9; --check-soft: #2e1d30;
+  --w-l: #c08a55; --w-n: #63a2ea; --w-pe: #7cc45c; --w-pe2: #e3c21a;
+  --w-12: #ec6a5c; --w-5: #f2a85a; --w-33: #dbb440; --w-sig: #ad92e6;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-body);
+  font-size: 16px;
+  line-height: 1.55;
+}
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding-inline: 16px;
+  padding-block: 28px 64px;
+  display: grid;
+  gap: 44px;
+}
+h1, h2, h3 {
+  font-family: var(--font-display);
+  text-wrap: balance;
+  margin: 0;
+  line-height: 1.15;
+}
+h1 { font-size: clamp(2rem, 5vw, 3rem); font-weight: 700; letter-spacing: 0.01em; }
+h2 { font-size: 1.6rem; font-weight: 600; }
+h3 { font-size: 1.2rem; font-weight: 600; }
+p { margin: 0; max-width: 68ch; }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; }
+
+/* Kopf */
+.head { display: grid; gap: 14px; }
+.eyebrow {
+  font-family: var(--font-display);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-size: 0.82rem;
+  color: var(--accent);
+}
+.meta { display: flex; flex-wrap: wrap; gap: 8px; }
+.tag {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  padding: 3px 9px;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--sheet);
+  color: var(--muted);
+}
+.tag b { color: var(--ink); font-weight: 500; }
+
+section { display: grid; gap: 16px; }
+.section-head { display: grid; gap: 6px; }
+.section-head p { color: var(--muted); }
+
+/* Übersichtsblatt */
+.sheet {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  overflow-x: auto;
+}
+.sheet svg { display: block; width: 100%; min-width: 980px; height: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.86rem; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.swatch { width: 26px; height: 0; border-top: 3px solid; display: inline-block; }
+.sw-pe { border-top: 3px dashed var(--w-pe2); box-shadow: 0 -3px 0 var(--w-pe) inset; height: 3px; border-top-width: 0; background: repeating-linear-gradient(90deg, var(--w-pe) 0 6px, var(--w-pe2) 6px 10px); }
+
+/* SVG-Stile */
+.box { fill: var(--sheet); stroke: var(--ink); stroke-width: 1.2; }
+.box-soft { fill: var(--paper); stroke: var(--rule); stroke-width: 1; }
+.box-new { fill: var(--sheet); stroke: var(--accent); stroke-width: 1.6; }
+.box-esp { fill: var(--accent-soft); stroke: var(--accent); stroke-width: 1.6; }
+.frame { fill: none; stroke: var(--rule); stroke-width: 1; stroke-dasharray: 4 4; }
+.t-title { font-family: var(--font-display); font-weight: 600; font-size: 14px; fill: var(--ink); }
+.t-sub { font-family: var(--font-body); font-size: 11.5px; fill: var(--muted); }
+.t-pin { font-family: var(--font-mono); font-size: 11px; fill: var(--ink); }
+.t-pin-m { font-family: var(--font-mono); font-size: 10.5px; fill: var(--muted); }
+.t-wire { font-family: var(--font-mono); font-size: 10.5px; fill: var(--muted); }
+.t-band { font-family: var(--font-display); font-weight: 700; font-size: 14px; letter-spacing: 0.08em; fill: var(--hazard-ink); }
+.t-col { font-family: var(--font-display); font-weight: 600; font-size: 12px; letter-spacing: 0.12em; fill: var(--muted); }
+.w { fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.w-l { stroke: var(--w-l); }
+.w-n { stroke: var(--w-n); }
+.w-pe { stroke: var(--w-pe); }
+.w-pe2 { stroke: var(--w-pe2); stroke-dasharray: 5 6; }
+.w-12 { stroke: var(--w-12); }
+.w-5 { stroke: var(--w-5); }
+.w-sig { stroke: var(--w-sig); stroke-width: 1.8; }
+.dot-l { fill: var(--w-l); }
+.dot-n { fill: var(--w-n); }
+.dot-12 { fill: var(--w-12); }
+.hz-bg { fill: var(--hazard); }
+.hz-st { fill: var(--hazard-ink); }
+.pill-12 { fill: var(--w-12); }
+.pill-5 { fill: var(--w-5); }
+.pill-6 { fill: var(--w-5); }
+.pill-33 { fill: var(--w-33); }
+.t-pill { font-family: var(--font-mono); font-size: 10px; font-weight: 500; fill: var(--sheet); }
+.pin-dot { fill: var(--accent); }
+
+/* Tabellen */
+.table-wrap { overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); border-radius: 4px; }
+table { border-collapse: collapse; width: 100%; min-width: 760px; font-size: 0.92rem; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--rule); }
+th {
+  font-family: var(--font-display);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.76rem;
+  color: var(--muted);
+  background: var(--paper);
+}
+tr:last-child td { border-bottom: 0; }
+td.gpio { font-family: var(--font-mono); font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td small { color: var(--muted); display: block; }
+.st {
+  display: inline-block;
+  font-family: var(--font-display);
+  font-weight: 600;
+  font-size: 0.74rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.st-same { background: var(--ok-soft); color: var(--ok); }
+.st-new { background: var(--accent-soft); color: var(--accent); }
+.st-check { background: var(--check-soft); color: var(--check); }
+.st-warn { background: var(--warn-soft); color: var(--warn); }
+
+/* Baugruppen */
+.groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 16px; }
+.group {
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 18px 20px 20px;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  min-width: 0;
+}
+.group.hv { border-top: 6px solid var(--hazard); }
+.group h3 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.group h3 .rail { font-family: var(--font-mono); font-size: 0.78rem; font-weight: 400; color: var(--muted); }
+.group ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.group li { padding-left: 2px; }
+.group li .why { color: var(--muted); }
+
+/* Offene Punkte */
+.open { display: grid; gap: 10px; counter-reset: q; }
+.q {
+  display: grid;
+  grid-template-columns: 2.2rem 1fr;
+  gap: 4px 12px;
+  background: var(--sheet);
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  padding: 14px 16px;
+}
+.q::before {
+  counter-increment: q;
+  content: counter(q);
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 1.3rem;
+  color: var(--check);
+  grid-row: span 2;
+  line-height: 1.2;
+}
+.q strong { font-weight: 600; }
+.q .affects { color: var(--muted); font-size: 0.9rem; }
+
+.fw { display: grid; gap: 8px; margin: 0; padding-left: 18px; }
+.note {
+  background: var(--warn-soft);
+  color: var(--ink);
+  border-radius: 4px;
+  padding: 12px 16px;
+  font-size: 0.94rem;
+}
+.note b { color: var(--warn); }
+footer { color: var(--muted); font-size: 0.86rem; border-top: 1px solid var(--rule); padding-top: 14px; }
+</style>
+
+<main class="page">
+
+  <header class="head">
+    <div class="eyebrow">Räucherofen · Neuaufbau vom Breadboard</div>
+    <h1>Räucherofen Verdrahtung</h1>
+    <p>Die Pins bleiben wie im laufenden Aufbau, die Firmware muss dafür nicht umgezogen werden. Neu sind Treiberstufen vor allen Lasten, eine eigene Versorgung für den Servo, ein Pegelwandler zum PZEM und ein Übertemperaturschutz, der auch ohne den ESP abschaltet.</p>
+    <div class="meta">
+      <span class="tag">Stand <b>11.10.2026</b></span>
+      <span class="tag">Board <b>ESP32-S3-DevKitC-1 N16R8</b></span>
+      <span class="tag">Heizung <b>600 W / 230 V</b></span>
+      <span class="tag">Firmware <b>2026.10.11-4</b> (läuft)</span>
+    </div>
+  </header>
+
+  <section aria-labelledby="ueb">
+    <div class="section-head">
+      <h2 id="ueb">Übersicht</h2>
+      <p>Links der 230-V-Teil, in der Mitte Versorgung und ESP, rechts Sensoren und Aktoren. Versorgungsschienen sind als Fähnchen markiert statt als durchgezogene Leitung.</p>
+    </div>
+
+    <div class="sheet">
+      <svg viewBox="0 0 1240 800" role="img" aria-labelledby="svgt svgd">
+        <title id="svgt">Blockschaltbild der Räucherofen-Steuerung</title>
+        <desc id="svgd">Netz über FI und Hauptschalter, Heizkreis über T4A, PZEM, STB und SSR zum 600-W-Heizstab. Netzteil 12 V speist Buck 6 V für den Servo und Buck 5 V für den ESP32-S3. Der ESP steuert über Treiber das SSR, den Lüfter, die Pumpe und den Servo und liest DS18B20, SHT31, BME280, MAX31865 und PZEM.</desc>
+        <defs>
+          <pattern id="hz" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <rect width="16" height="16" class="hz-bg"/>
+            <rect width="7" height="16" class="hz-st"/>
+          </pattern>
+        </defs>
+
+        <!-- Spaltenrahmen -->
+        <rect x="14" y="14" width="318" height="600" rx="4" class="frame"/>
+        <rect x="14" y="14" width="318" height="30" rx="4" fill="url(#hz)"/>
+        <rect x="104" y="20" width="138" height="18" rx="2" class="hz-bg"/>
+        <text x="173" y="34" text-anchor="middle" class="t-band">230 V · LEISTUNG</text>
+
+        <text x="565" y="34" text-anchor="middle" class="t-col">VERSORGUNG · ESP</text>
+        <text x="1000" y="34" text-anchor="middle" class="t-col">SENSOREN · AKTOREN</text>
+
+        <!-- ================= 230 V ================= -->
+        <!-- PE-Schiene -->
+        <path d="M44 87 H30 V556 H44" class="w w-pe"/>
+        <path d="M44 87 H30 V556 H44" class="w w-pe2"/>
+        <text x="24" y="600" class="t-wire">PE → Gehäuse</text>
+        <!-- N-Schiene -->
+        <path d="M304 87 H314 V556 H304" class="w w-n"/>
+        <circle cx="314" cy="157" r="3.2" class="dot-n"/>
+        <path d="M314 240 H400" class="w w-n"/>
+        <circle cx="314" cy="240" r="3.2" class="dot-n"/>
+        <!-- L-Kette -->
+        <path d="M104 110 V134" class="w w-l"/>
+        <path d="M104 180 V204" class="w w-l"/>
+        <path d="M104 192 H244 V204" class="w w-l"/>
+        <circle cx="104" cy="192" r="3.2" class="dot-l"/>
+        <path d="M304 222 H400" class="w w-l"/>
+        <path d="M104 250 V290" class="w w-l"/>
+        <path d="M104 336 V370" class="w w-l"/>
+        <path d="M104 416 V450" class="w w-l"/>
+        <path d="M104 496 V530" class="w w-l"/>
+
+        <rect x="44" y="64" width="260" height="46" rx="3" class="box"/>
+        <text x="56" y="83" class="t-title">Netz 230 V</text>
+        <text x="56" y="100" class="t-sub">L · N · PE, Zuleitung H05RN-F 3G1,0</text>
+
+        <rect x="44" y="134" width="260" height="46" rx="3" class="box"/>
+        <text x="56" y="153" class="t-title">FI 30 mA + Hauptschalter 2-pol.</text>
+        <text x="56" y="170" class="t-sub">FI entfällt, wenn der Hauskreis einen hat</text>
+
+        <rect x="44" y="204" width="120" height="46" rx="3" class="box"/>
+        <text x="56" y="223" class="t-title">T4A träge</text>
+        <text x="56" y="240" class="t-sub">Heizkreis</text>
+
+        <rect x="184" y="204" width="120" height="46" rx="3" class="box"/>
+        <text x="196" y="223" class="t-title">T1A träge</text>
+        <text x="196" y="240" class="t-sub">Netzteil</text>
+
+        <rect x="44" y="290" width="260" height="46" rx="3" class="box"/>
+        <text x="56" y="309" class="t-title">PZEM-004T v4</text>
+        <text x="56" y="326" class="t-sub">Wandler nur um L der Heizung</text>
+
+        <rect x="44" y="370" width="260" height="46" rx="3" class="box-new"/>
+        <text x="56" y="389" class="t-title">STB · Klixon KSD301 (neu)</text>
+        <text x="56" y="406" class="t-sub">Öffner mit Handreset, in Reihe, ohne ESP</text>
+
+        <rect x="44" y="450" width="260" height="46" rx="3" class="box"/>
+        <text x="56" y="469" class="t-title">SSR Nulldurchgang, 10–25 A</text>
+        <text x="56" y="486" class="t-sub">Markenteil + kleiner Kühlkörper</text>
+
+        <rect x="44" y="530" width="260" height="52" rx="3" class="box"/>
+        <text x="56" y="550" class="t-title">Heizstab 600 W</text>
+        <text x="56" y="567" class="t-sub">2,6 A · Mantel an PE · Silikonleitung</text>
+
+        <!-- ================= Mitte: Versorgung ================= -->
+        <rect x="400" y="200" width="330" height="58" rx="3" class="box"/>
+        <text x="412" y="222" class="t-title">Netzteil 12 V / 60 W</text>
+        <text x="412" y="240" class="t-sub">z. B. Mean Well HDR-60-12 (Hutschiene)</text>
+        <rect x="660" y="212" width="58" height="18" rx="9" class="pill-12"/>
+        <text x="689" y="225" text-anchor="middle" class="t-pill">12 V</text>
+        <text x="738" y="225" class="t-wire">→ SSR-Treiber,</text>
+        <text x="738" y="239" class="t-wire">Lüfter, Pumpe</text>
+
+        <path d="M477 258 V290" class="w w-12"/>
+        <path d="M652 258 V290" class="w w-12"/>
+
+        <rect x="400" y="290" width="155" height="58" rx="3" class="box-new"/>
+        <text x="412" y="311" class="t-title">Buck 6 V · 3 A</text>
+        <text x="412" y="328" class="t-sub">nur Servo</text>
+        <text x="412" y="342" class="t-sub">1000 µF am Servo</text>
+        <rect x="448" y="356" width="58" height="18" rx="9" class="pill-6"/>
+        <text x="477" y="369" text-anchor="middle" class="t-pill">6 V</text>
+
+        <rect x="575" y="290" width="155" height="58" rx="3" class="box-new"/>
+        <text x="587" y="311" class="t-title">Buck 5 V · 1 A</text>
+        <text x="587" y="328" class="t-sub">Logik, PZEM, Puffer</text>
+        <text x="587" y="342" class="t-sub">Schottky zum 5V-Pin</text>
+
+        <path d="M652 348 V380" class="w w-5"/>
+
+        <!-- ESP -->
+        <rect x="440" y="380" width="270" height="390" rx="4" class="box-esp"/>
+        <text x="575" y="404" text-anchor="middle" class="t-title">ESP32-S3-DevKitC-1</text>
+        <text x="575" y="420" text-anchor="middle" class="t-sub">N16R8 · 3V3 aus LDO für Sensoren</text>
+        <text x="652" y="396" class="t-pin-m" text-anchor="middle"> </text>
+        <text x="664" y="394" class="t-pin-m">5V</text>
+
+        <!-- linke Pins -->
+        <circle cx="440" cy="440" r="3.4" class="pin-dot"/>
+        <text x="450" y="444" class="t-pin">GPIO16 RX</text>
+        <circle cx="440" cy="465" r="3.4" class="pin-dot"/>
+        <text x="450" y="469" class="t-pin">GPIO17 TX</text>
+        <circle cx="440" cy="545" r="3.4" class="pin-dot"/>
+        <text x="450" y="549" class="t-pin">GPIO5 Heizung</text>
+
+        <!-- rechte Pins -->
+        <circle cx="710" cy="440" r="3.4" class="pin-dot"/>
+        <text x="700" y="444" text-anchor="end" class="t-pin">1-Wire GPIO4</text>
+        <circle cx="710" cy="478" r="3.4" class="pin-dot"/>
+        <text x="700" y="482" text-anchor="end" class="t-pin">SDA GPIO8</text>
+        <circle cx="710" cy="496" r="3.4" class="pin-dot"/>
+        <text x="700" y="500" text-anchor="end" class="t-pin">SCL GPIO9</text>
+        <circle cx="710" cy="530" r="3.4" class="pin-dot"/>
+        <text x="700" y="534" text-anchor="end" class="t-pin">CS GPIO10</text>
+        <circle cx="710" cy="546" r="3.4" class="pin-dot"/>
+        <text x="700" y="550" text-anchor="end" class="t-pin">MOSI GPIO11</text>
+        <circle cx="710" cy="562" r="3.4" class="pin-dot"/>
+        <text x="700" y="566" text-anchor="end" class="t-pin">MISO GPIO12</text>
+        <circle cx="710" cy="578" r="3.4" class="pin-dot"/>
+        <text x="700" y="582" text-anchor="end" class="t-pin">CLK GPIO13</text>
+        <circle cx="710" cy="630" r="3.4" class="pin-dot"/>
+        <text x="700" y="634" text-anchor="end" class="t-pin">Lüfter GPIO6</text>
+        <circle cx="710" cy="685" r="3.4" class="pin-dot"/>
+        <text x="700" y="689" text-anchor="end" class="t-pin">Pumpe GPIO7</text>
+        <circle cx="710" cy="740" r="3.4" class="pin-dot"/>
+        <text x="700" y="744" text-anchor="end" class="t-pin">Servo GPIO18</text>
+
+        <text x="575" y="755" text-anchor="middle" class="t-sub">Gehäuse kühl halten: Octal-PSRAM ≤ 65 °C</text>
+
+        <!-- Pegelwandler + SSR-Treiber -->
+        <rect x="336" y="420" width="92" height="64" rx="3" class="box-new"/>
+        <text x="382" y="440" text-anchor="middle" class="t-title">Pegel-</text>
+        <text x="382" y="455" text-anchor="middle" class="t-title">wandler</text>
+        <text x="382" y="472" text-anchor="middle" class="t-sub">BSS138</text>
+        <path d="M428 440 H440" class="w w-sig"/>
+        <path d="M428 465 H440" class="w w-sig"/>
+        <path d="M304 313 H326 V452 H336" class="w w-sig"/>
+        <text x="326" y="286" class="t-wire" text-anchor="middle">UART 5 V</text>
+
+        <rect x="336" y="520" width="92" height="58" rx="3" class="box-new"/>
+        <text x="382" y="540" text-anchor="middle" class="t-title">Treiber</text>
+        <text x="382" y="556" text-anchor="middle" class="t-sub">BC817 / 2N7002</text>
+        <text x="382" y="570" text-anchor="middle" class="t-sub">10 k Pulldown</text>
+        <path d="M428 545 H440" class="w w-sig"/>
+        <path d="M336 545 H326 V473 H304" class="w w-sig"/>
+
+        <!-- ================= Rechts: Sensoren ================= -->
+        <path d="M710 440 H880" class="w w-sig"/>
+        <text x="795" y="433" text-anchor="middle" class="t-wire">4,7 kΩ → 3V3</text>
+        <rect x="880" y="417" width="335" height="46" rx="3" class="box"/>
+        <text x="892" y="436" class="t-title">2× DS18B20 · Garraum oben / unten</text>
+        <text x="892" y="453" class="t-sub">3-Leiter, nicht parasitär · Silikonkabel</text>
+        <rect x="1150" y="425" width="56" height="16" rx="8" class="pill-33"/>
+        <text x="1178" y="437" text-anchor="middle" class="t-pill">3V3</text>
+
+        <path d="M710 478 H880" class="w w-sig"/>
+        <path d="M710 496 H880" class="w w-sig"/>
+        <text x="795" y="471" text-anchor="middle" class="t-wire">2× 4,7 kΩ → 3V3</text>
+        <rect x="880" y="470" width="335" height="34" rx="3" class="box"/>
+        <text x="892" y="492" class="t-title">SHT31 0x44 (Garraum) · BME280 0x76 (außen)</text>
+
+        <path d="M710 530 H880" class="w w-sig"/>
+        <path d="M710 546 H880" class="w w-sig"/>
+        <path d="M710 562 H880" class="w w-sig"/>
+        <path d="M710 578 H880" class="w w-sig"/>
+        <rect x="880" y="518" width="335" height="72" rx="3" class="box"/>
+        <text x="892" y="540" class="t-title">MAX31865 + PT1000</text>
+        <text x="892" y="557" class="t-sub">Temperatur Rauchgenerator · 2-Leiter</text>
+        <text x="892" y="573" class="t-sub">R_ref nachmessen (YAML: 4680 Ω)</text>
+        <rect x="1150" y="526" width="56" height="16" rx="8" class="pill-33"/>
+        <text x="1178" y="538" text-anchor="middle" class="t-pill">3V3</text>
+
+        <!-- Aktoren -->
+        <path d="M710 630 H730" class="w w-sig"/>
+        <rect x="730" y="615" width="122" height="30" rx="3" class="box-new"/>
+        <text x="791" y="634" text-anchor="middle" class="t-pin">2N7002 open drain</text>
+        <path d="M852 630 H880" class="w w-sig"/>
+        <rect x="880" y="607" width="335" height="46" rx="3" class="box"/>
+        <text x="892" y="626" class="t-title">Lüfter 4-Pin PWM 25 kHz</text>
+        <text x="892" y="643" class="t-sub">Firmware dann mit inverted: true</text>
+        <rect x="1150" y="615" width="56" height="16" rx="8" class="pill-12"/>
+        <text x="1178" y="627" text-anchor="middle" class="t-pill">12 V</text>
+
+        <path d="M710 685 H730" class="w w-sig"/>
+        <rect x="730" y="670" width="122" height="30" rx="3" class="box-new"/>
+        <text x="791" y="689" text-anchor="middle" class="t-pin">AO3400A + SS34</text>
+        <path d="M852 685 H880" class="w w-sig"/>
+        <rect x="880" y="662" width="335" height="46" rx="3" class="box"/>
+        <text x="892" y="681" class="t-title">Luftpumpe Rauchgenerator</text>
+        <text x="892" y="698" class="t-sub">PWM 1 kHz, 85 % · Spannung klären</text>
+        <rect x="1150" y="670" width="56" height="16" rx="8" class="pill-12"/>
+        <text x="1178" y="682" text-anchor="middle" class="t-pill">12 V?</text>
+
+        <path d="M710 740 H730" class="w w-sig"/>
+        <rect x="730" y="725" width="122" height="30" rx="3" class="box-new"/>
+        <text x="791" y="744" text-anchor="middle" class="t-pin">74AHCT1G125</text>
+        <path d="M852 740 H880" class="w w-sig"/>
+        <rect x="880" y="717" width="335" height="46" rx="3" class="box"/>
+        <text x="892" y="736" class="t-title">Servo MS24 · Abluftklappe</text>
+        <text x="892" y="753" class="t-sub">50 Hz, 0,5–2,5 ms · genutzt 0–90°</text>
+        <rect x="1150" y="725" width="56" height="16" rx="8" class="pill-6"/>
+        <text x="1178" y="737" text-anchor="middle" class="t-pill">6 V</text>
+      </svg>
+    </div>
+
+    <div class="legend" aria-label="Legende">
+      <span><i class="swatch" style="border-color: var(--w-l)"></i>L 230 V</span>
+      <span><i class="swatch" style="border-color: var(--w-n)"></i>N</span>
+      <span><i class="swatch sw-pe"></i>PE</span>
+      <span><i class="swatch" style="border-color: var(--w-12)"></i>12 V</span>
+      <span><i class="swatch" style="border-color: var(--w-5)"></i>5 V / 6 V</span>
+      <span><i class="swatch" style="border-color: var(--w-sig)"></i>Signal</span>
+      <span><i class="swatch" style="border-color: var(--accent)"></i>Blau umrandet: neu gegenüber Breadboard</span>
+    </div>
+  </section>
+
+  <section aria-labelledby="klemmen">
+    <div class="section-head">
+      <h2 id="klemmen">Klemmenliste</h2>
+      <p>Aus der aktuellen YAML gelesen. Alle Pins sind auf dem S3 unkritisch: kein Strapping-Pin, kein USB-Pin, nichts aus dem Flash/PSRAM-Bereich.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>GPIO</th><th>Funktion</th><th>Bauteil</th><th>Beschaltung im Neuaufbau</th><th>Status</th></tr>
+        </thead>
+        <tbody>
+          <tr><td class="gpio">4</td><td>1-Wire</td><td>2× DS18B20<small>oben <code>0x600416a46b14ff28</code>, unten <code>0x003ce104579ecb28</code></small></td><td>4,7 kΩ nach 3V3, bei langer Leitung 2,2 kΩ</td><td><span class="st st-same">unverändert</span></td></tr>
+          <tr><td class="gpio">5</td><td>Heizung (slow_pwm, 10 s)</td><td>SSR</td><td>Transistor-Treiber an 12 V, 10 kΩ Pulldown, Kontroll-LED</td><td><span class="st st-new">Treiber neu</span></td></tr>
+          <tr><td class="gpio">6</td><td>Lüfter (LEDC 25 kHz)</td><td>4-Pin-Lüfter 12 V</td><td>2N7002 als Open Drain, damit keine 5 V vom Lüfter auf den GPIO kommen</td><td><span class="st st-new">Treiber neu</span></td></tr>
+          <tr><td class="gpio">7</td><td>Pumpe (LEDC 1 kHz)</td><td>Luftpumpe Rauchgenerator</td><td>AO3400A Low-Side, 100 Ω Gate, 10 kΩ Pulldown, SS34 Freilauf</td><td><span class="st st-new">Treiber neu</span></td></tr>
+          <tr><td class="gpio">8 / 9</td><td>I²C SDA / SCL</td><td>SHT31 <code>0x44</code>, BME280 <code>0x76</code></td><td>2× 4,7 kΩ nach 3V3 (Module haben oft schon 10 kΩ)</td><td><span class="st st-same">unverändert</span></td></tr>
+          <tr><td class="gpio">10–13</td><td>SPI CS / MOSI / MISO / CLK</td><td>MAX31865 + PT1000</td><td>CS 10, MOSI 11, MISO 12, CLK 13; PT1000-Leitung Silikon/PTFE</td><td><span class="st st-check">R_ref prüfen</span></td></tr>
+          <tr><td class="gpio">16 / 17</td><td>UART RX / TX, 9600 Bd</td><td>PZEM-004T v4, Modbus-Adr. 1</td><td>Pegelwandler BSS138, PZEM an 5 V</td><td><span class="st st-new">Pegel neu</span></td></tr>
+          <tr><td class="gpio">18</td><td>Servo (LEDC 50 Hz)</td><td>MS24, 270°-Typ</td><td>Puffer 74AHCT1G125 auf 5 V, 220 Ω in Reihe, Servo an eigenem 6-V-Buck</td><td><span class="st st-new">Versorgung neu</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="gruppen">
+    <div class="section-head">
+      <h2 id="gruppen">Baugruppen</h2>
+    </div>
+    <div class="groups">
+      <article class="group hv">
+        <h3>230-V-Teil <span class="rail">L · N · PE</span></h3>
+        <ul>
+          <li>FI 30 mA und zweipoliger Hauptschalter. <span class="why">Den FI braucht es nur, wenn der Hauskreis keinen hat.</span></li>
+          <li>Heizkreis T4A träge, Netzteil T1A träge, Leitung 1,0 mm².</li>
+          <li>PZEM-Stromwandler nur um die L-Ader der Heizung, damit er die Heizleistung misst und nicht die Elektronik.</li>
+          <li><b>STB in Reihe zur Heizung</b>, z. B. Klixon KSD301 als Öffner mit Handreset. Auslöseschwelle 20–30 K über der höchsten Solltemperatur (bei 75 °C also 100–105 °C), oben im Garraum montiert, nicht direkt am Heizstab. Den „Max-Temp Cutoff“ der Firmware darunter setzen, z. B. 90 °C. <span class="why">Der STB schaltet ab, wenn das SSR klebt oder der ESP hängt.</span></li>
+          <li>SSR mit Nulldurchgang, Markenteil der 10–25-A-Klasse (z. B. Omron G3NA-210B), kleiner Kühlkörper. <span class="why">Bei 600 W fließen 2,6 A, Verlust etwa 4 W. Billige „Fotek“-Kopien fallen gern leitend aus.</span></li>
+          <li>Schutzleiter an Gehäuse und Heizstab-Mantel, im heißen Bereich Silikonleitung, Kabelverschraubungen.</li>
+        </ul>
+      </article>
+
+      <article class="group">
+        <h3>Versorgung <span class="rail">12 V · 6 V · 5 V · 3V3</span></h3>
+        <ul>
+          <li>Netzteil 12 V / 60 W auf Hutschiene. <span class="why">Reicht mit Reserve: Servo-Spitzen bis etwa 2 A bei 6 V, Lüfter und Pumpe zusammen unter 1 A.</span></li>
+          <li>Buck 6 V / 3 A nur für den Servo, 1000 µF direkt am Servo-Stecker. <span class="why">Der Servo zieht beim Anlaufen und Blockieren bis 2 A, das soll den ESP nicht stören.</span></li>
+          <li>Buck 5 V / 1 A für den 5V-Pin des DevKits, mit Schottky-Diode. <span class="why">USB und 5V-Pin nicht gleichzeitig ohne Diode anschließen.</span></li>
+          <li>3V3 kommt aus dem LDO des DevKits und versorgt nur die Sensoren.</li>
+        </ul>
+      </article>
+
+      <article class="group">
+        <h3>Sensorik <span class="rail">3V3</span></h3>
+        <ul>
+          <li>DS18B20 mit eigener Versorgung statt parasitär, Fühler mit Silikonkabel. <span class="why">Spezifiziert bis 125 °C, PVC-Leitungen nur bis 70–105 °C.</span></li>
+          <li>SHT31 im Garraum mit Filterkappe. Bei Leitungen über 1–2 m den I²C-Takt niedrig lassen (ESPHome-Standard 50 kHz) oder einen I²C-Extender nutzen.</li>
+          <li>BME280 draußen, schattig und nicht in der Abwärme des Ofens, sonst lernt die Regelung falsche Wärmeverluste.</li>
+          <li>MAX31865: Wert des Referenzwiderstands nachmessen. <span class="why">Adafruit bestückt beim PT1000-Board 4300 Ω, die YAML rechnet mit 4680 Ω. Stimmt das nicht, misst der Fühler rund 9 % daneben.</span></li>
+        </ul>
+      </article>
+
+      <article class="group">
+        <h3>Aktoren <span class="rail">Treiber vor jeder Last</span></h3>
+        <ul>
+          <li>Jeder Treiber bekommt einen 10-kΩ-Pulldown. <span class="why">Nach dem Reset sind die GPIOs bis zum Firmware-Start offen, ohne Pulldown kann die Heizung kurz anziehen.</span></li>
+          <li>Lüfter: Open Drain über 2N7002. Soll er bei 0 % sicher stehen, zusätzlich einen MOSFET in die 12-V-Leitung, weil viele 4-Pin-Lüfter bei 0 % weiterdrehen.</li>
+          <li>Pumpe: AO3400A oder IRLML6244 als Low-Side-Schalter mit Freilaufdiode SS34.</li>
+          <li>Servo: Signal über 74AHCT1G125 auf 5-V-Pegel. GPIO18 liefert ab Werk nur 10 mA, daran nichts direkt treiben.</li>
+          <li>Steckverbinder (JST-XH oder Phoenix) für jeden Fühler und jede Last statt Schraubklemmen.</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <section aria-labelledby="bom">
+    <div class="section-head">
+      <h2 id="bom">Stückliste für den Umbau</h2>
+      <p>Nur was zum Breadboard-Stand dazukommt. ESP, Sensoren, PZEM, Servo, Lüfter und Pumpe sind vorhanden.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Bauteil</th><th>Typ / Wert</th><th>Menge</th><th>Wofür</th></tr></thead>
+        <tbody>
+          <tr><td>Temperaturbegrenzer</td><td>Klixon KSD301, Öffner, Handreset, 250 V / 10 A</td><td>1</td><td>Abschaltung unabhängig vom ESP</td></tr>
+          <tr><td>SSR</td><td>Omron G3NA-210B o. ä., Nulldurchgang + Kühlkörper</td><td>1</td><td>Heizung 600 W</td></tr>
+          <tr><td>Feinsicherungen + Halter</td><td>T4A und T1A träge</td><td>je 1</td><td>Heizkreis, Netzteil</td></tr>
+          <tr><td>Netzteil</td><td>12 V / 60 W Hutschiene, z. B. Mean Well HDR-60-12</td><td>1</td><td>alle Kleinspannungen</td></tr>
+          <tr><td>Abwärtswandler</td><td>6 V / 3 A und 5 V / 1 A</td><td>je 1</td><td>Servo, Logik</td></tr>
+          <tr><td>Elko</td><td>1000 µF / 16 V</td><td>1</td><td>direkt am Servo</td></tr>
+          <tr><td>Pegelwandler</td><td>BSS138, 2 Kanäle</td><td>1</td><td>PZEM-UART</td></tr>
+          <tr><td>MOSFET</td><td>AO3400A (Pumpe), 2N7002 (Lüfter)</td><td>je 1</td><td>Low-Side / Open Drain</td></tr>
+          <tr><td>Transistor</td><td>BC817 oder 2N7002</td><td>1</td><td>SSR-Ansteuerung an 12 V</td></tr>
+          <tr><td>Puffer</td><td>74AHCT1G125</td><td>1</td><td>Servo-Signal auf 5 V</td></tr>
+          <tr><td>Diode</td><td>SS34 (Freilauf), Schottky (5V-Pin)</td><td>je 1</td><td>Pumpe, Versorgung</td></tr>
+          <tr><td>Widerstände</td><td>10 kΩ, 4,7 kΩ, 1 kΩ, 220 Ω, 100 Ω</td><td>Sortiment</td><td>Pulldowns, Pull-ups, Gate, LED</td></tr>
+          <tr><td>Steckverbinder</td><td>JST-XH oder Phoenix 3,5 mm</td><td>ca. 10</td><td>Fühler und Lasten steckbar</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section aria-labelledby="offen">
+    <div class="section-head">
+      <h2 id="offen">Vor dem Aufbau klären</h2>
+      <p>Diese Punkte lassen sich nicht aus der YAML ablesen und ändern den Plan.</p>
+    </div>
+    <div class="open">
+      <div class="q"><strong>Welcher Lüfter: Modell, 2-, 3- oder 4-Pin, 12 V? Muss er bei 0 % wirklich stehen?</strong><span class="affects">Bestimmt den Treiber und ob die Firmware <code>inverted: true</code> braucht.</span></div>
+      <div class="q"><strong>Welche Spannung und welchen Strom hat die Pumpe des Rauchgenerators?</strong><span class="affects">Bestimmt die Versorgungsschiene (12 V oder 5 V) und den MOSFET.</span></div>
+      <div class="q"><strong>Wie ist der PZEM heute versorgt, und misst der Wandler nur die Heizung?</strong><span class="affects">Bei 3,3 V geht es ohne Pegelwandler (Tasmota-Variante mit 1-kΩ-Mod), bei 5 V nicht.</span></div>
+      <div class="q"><strong>Was steht auf dem Referenzwiderstand des MAX31865-Boards?</strong><span class="affects">Ein falscher Wert verfälscht die Rauchgenerator-Temperatur um rund 9 %.</span></div>
+      <div class="q"><strong>Wie lang sind die Leitungen zu SHT31, BME280 und den DS18B20?</strong><span class="affects">Bestimmt Pull-up-Werte und ob I²C einen Extender braucht.</span></div>
+      <div class="q"><strong>Welches Netzteil steckt heute drin, und kann es bleiben?</strong><span class="affects">Spart den Neukauf, wenn es 12 V mit genug Reserve liefert.</span></div>
+      <div class="q"><strong>Was ist die höchste Temperatur, die du fahren willst?</strong><span class="affects">Die Profile gehen bis 75 °C, die Solltemperatur ist auf 100 °C begrenzt. Danach richten sich STB-Schwelle und Software-Cutoff.</span></div>
+      <div class="q"><strong>Was hängt an der Tasmota-Steckdose „Smokehouse“?</strong><span class="affects">Vermutlich PZEM und Heizkreis. Dann taugt sie als zweiter Abschaltweg bei Lockout, darf aber nicht ausgeschaltet werden, während geregelt wird.</span></div>
+      <div class="q"><strong>Warum steht der BME280 dauerhaft auf 100 % Feuchte?</strong><span class="affects">Nass oder defekt. Solange das so bleibt, sperrt die Firmware die Feuchte-Lüftung, weil die Außenluft scheinbar feuchter ist. Trocknen oder tauschen, mit Lamellen-Wetterschutz montieren.</span></div>
+      <div class="q"><strong>Wo hängt das Steuergehäuse?</strong><span class="affects">Das DevKit mit Octal-PSRAM ist nur bis 65 °C Umgebung spezifiziert.</span></div>
+    </div>
+  </section>
+
+  <section aria-labelledby="fw">
+    <div class="section-head">
+      <h2 id="fw">Was das für die Firmware heißt</h2>
+    </div>
+    <ul class="fw">
+      <li>Die Pins bleiben gleich. Sie stehen gesammelt oben in <code>raeucherofen.yaml</code>.</li>
+      <li>Lüfter über Open Drain: in <code>raeucherofen.yaml</code> <code>luefter_invertiert: "true"</code> setzen.</li>
+      <li><code>max31865_rref</code> in <code>raeucherofen.yaml</code> auf den gemessenen Wert stellen.</li>
+      <li>In HA: „Heizleistung Nennwert“ 600 W und „Heizung Max-Leistung“ 100 %. Solange die alte Heizung drin ist: 2000 W und 30 % (verhält sich dann wie 600 W).</li>
+      <li>Hat der STB ausgelöst, misst der PZEM 0 W, obwohl geheizt werden soll. Die Firmware meldet das als „Heizung Störung“.</li>
+    </ul>
+    <p class="note"><b>Bis der STB eingebaut ist:</b> Heizung nicht unbeaufsichtigt laufen lassen. Die Firmware erkennt ein klebendes SSR (Lockout Code 4), abschalten kann sie es nicht.</p>
+  </section>
+
+  <footer>
+    Quellen: Firmware <code>raeucherofen.yaml</code> + <code>pakete/</code>, ESP32-S3-Datenblatt v2.2, DevKitC-1-Doku v1.1, Datenblätter Fotek SSR-40DA und Omron G3NA, Tasmota-Doku zum PZEM-004T. Typen und Werte ohne Quellenangabe sind Vorschläge, keine Messungen.
+  </footer>
+</main>

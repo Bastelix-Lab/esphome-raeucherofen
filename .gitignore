@@ -1,0 +1,17 @@
+# ESPHome-Build-Ordner
+/.esphome/
+__pycache__/
+
+# echte Zugangsdaten
+secrets.yaml
+
+# Firmware-Abbilder
+*.bin
+*.elf
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

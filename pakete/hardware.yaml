@@ -1,0 +1,267 @@
+# ============================================
+# HARDWARE: Busse, Sensoren, Ausgänge
+# Pins und Hardware-Werte kommen aus den substitutions in raeucherofen.yaml.
+# Hier steht keine Regellogik.
+# ============================================
+i2c:
+  id: bus_a
+  sda: ${pin_i2c_sda}
+  scl: ${pin_i2c_scl}
+  scan: true
+
+one_wire:
+  - platform: gpio
+    pin: ${pin_onewire}
+
+uart:
+  id: pzem_uart
+  tx_pin: ${pin_pzem_tx}  # ESP TX → PZEM RX
+  rx_pin: ${pin_pzem_rx}  # ESP RX ← PZEM TX
+  baud_rate: 9600
+  stop_bits: 1
+
+modbus:
+  id: modbus_pzem
+  uart_id: pzem_uart
+
+spi:
+  clk_pin: ${pin_spi_clk}
+  miso_pin: ${pin_spi_miso}
+  mosi_pin: ${pin_spi_mosi}
+
+globals:
+  # Nullpunkt für "Energie Relativ (seit Reset)"
+  - id: energy_offset
+    type: float
+    restore_value: yes
+    initial_value: '0.0'
+  - id: last_energy_kwh
+    type: float
+    restore_value: no
+    initial_value: '0.0'
+
+sensor:
+  # ------------------------------------------
+  # Garraum: 2× DS18B20
+  # Bewusst ohne Glättung/heartbeat: ein ausgefallener Fühler soll als
+  # "kein frischer Wert" sichtbar werden (Zeitstempel nur bei gültigem Wert).
+  # ------------------------------------------
+  - platform: dallas_temp
+    address: ${ds18b20_oben}
+    name: "Garraum Temperatur Oben"
+    id: temp_garraum_oben
+    accuracy_decimals: 2
+    update_interval: 5s
+    on_value:
+      - lambda: |-
+          if (!std::isnan(x)) id(t_oben_ms) = millis();
+
+  - platform: dallas_temp
+    address: ${ds18b20_unten}
+    name: "Garraum Temperatur Unten"
+    id: temp_garraum_unten
+    accuracy_decimals: 2
+    update_interval: 5s
+    on_value:
+      - lambda: |-
+          if (!std::isnan(x)) id(t_unten_ms) = millis();
+
+  # ------------------------------------------
+  # SHT31 Garraum (Feuchte)
+  # ------------------------------------------
+  - platform: sht3xd
+    i2c_id: bus_a
+    address: 0x44
+    temperature:
+      name: "SHT31 Temperatur Garraum"
+      id: sht31_temp_garraum
+      accuracy_decimals: 1
+    humidity:
+      name: "Luftfeuchtigkeit Garraum"
+      id: humidity_garraum
+      accuracy_decimals: 1
+      filters:
+        - sliding_window_moving_average:
+            window_size: 3
+            send_every: 1
+    update_interval: 5s
+
+  # ------------------------------------------
+  # BME280 außen
+  # ------------------------------------------
+  - platform: bme280_i2c
+    i2c_id: bus_a
+    address: 0x76
+    temperature:
+      name: "Außentemperatur"
+      id: temp_aussen
+      accuracy_decimals: 1
+    pressure:
+      name: "Luftdruck"
+      id: luftdruck
+      accuracy_decimals: 1
+    humidity:
+      name: "Außenfeuchte"
+      id: humidity_aussen
+      accuracy_decimals: 1
+    update_interval: 60s
+
+  # ------------------------------------------
+  # PT1000 Rauchgenerator (MAX31865)
+  # Logdaten bis 12/2025 im Rauchbetrieb: Median 142 °C, p99 271 °C, max 276 °C
+  # ------------------------------------------
+  - platform: max31865
+    name: "Rauchgenerator Temperatur"
+    id: temp_rauch
+    cs_pin: ${pin_spi_cs}
+    reference_resistance: ${max31865_rref}
+    rtd_nominal_resistance: 1000Ω
+    rtd_wires: 2
+    mains_filter: 50Hz
+    accuracy_decimals: 1
+    filters:
+      - sliding_window_moving_average:
+          window_size: 3
+          send_every: 1
+    update_interval: 5s
+
+  # ------------------------------------------
+  # PZEM-004T v4 (misst den Heizkreis)
+  # Plausibilitätsfilter: Direkt nach dem Einschalten kamen schon Müllwerte
+  # (211 948 288 W, 3,16·10⁹ Wh). Die werden verworfen.
+  # pzem_ms = letzter plausibler Messwert (der PZEM meldet sonst nichts, wenn er schweigt).
+  # ------------------------------------------
+  - platform: pzemac
+    modbus_id: modbus_pzem
+    address: 1
+    current:
+      name: "PZEM Strom"
+      id: pzem_current
+      accuracy_decimals: 2
+      filters:
+        - lambda: |-
+            if (x < 0.0f || x > 25.0f) return {};
+            return x;
+    voltage:
+      name: "PZEM Spannung"
+      id: pzem_voltage
+      accuracy_decimals: 1
+      filters:
+        - lambda: |-
+            if (x < 0.0f || x > 300.0f) return {};
+            return x;
+    power:
+      name: "PZEM Leistung"
+      id: pzem_power
+      accuracy_decimals: 1
+      filters:
+        - lambda: |-
+            if (x < 0.0f || x > 5000.0f) return {};
+            return x;
+      on_value:
+        - lambda: id(pzem_ms) = millis();
+    energy:
+      name: "PZEM Energie"
+      id: pzem_energy
+      accuracy_decimals: 3
+      unit_of_measurement: "kWh"
+      filters:
+        - lambda: |-
+            if (x < 0.0f || x > 1.0e7f) return {};  // Wh
+            return x;
+        - multiply: 0.001  # PZEM liefert Wh
+        - throttle: 10s    # passend zu "Energie Delta 10s"
+    frequency:
+      name: "PZEM Frequenz"
+      id: pzem_frequency
+      accuracy_decimals: 1
+      filters:
+        - throttle: 10s
+    power_factor:
+      name: "PZEM Leistungsfaktor"
+      id: pzem_power_factor
+      accuracy_decimals: 2
+      filters:
+        - throttle: 10s
+    update_interval: 2s
+
+  # Heizleistung geglättet über ~2 slow_pwm-Perioden (20 s)
+  - platform: copy
+    source_id: pzem_power
+    name: "Heizung Echte Leistung"
+    id: heater_real_power_watts_sensor
+    accuracy_decimals: 0
+    icon: mdi:flash
+    filters:
+      - sliding_window_moving_average:
+          window_size: 10
+          send_every: 1
+
+  - platform: template
+    name: "Energie Relativ (seit Reset)"
+    id: energy_relative
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 3
+    icon: mdi:counter
+    device_class: energy
+    state_class: total_increasing
+    lambda: |-
+      if (!id(pzem_energy).has_state()) return {};
+      float absolut = id(pzem_energy).state;
+      // Nullpunkt größer als Zählerstand: PZEM zurückgesetzt oder alter Wh-Wert
+      // aus der FW vor 2026.10.11-2 (die hat Wh als kWh gespeichert) → neu setzen.
+      if (id(energy_offset) == 0.0f || id(energy_offset) > absolut) id(energy_offset) = absolut;
+      return std::max(absolut - id(energy_offset), 0.0f);
+    update_interval: 10s
+
+  - platform: template
+    name: "Energie Delta 10s"
+    id: energy_delta_10s
+    unit_of_measurement: "Wh"
+    accuracy_decimals: 2
+    icon: mdi:flash-triangle
+    lambda: |-
+      if (!id(pzem_energy).has_state()) return {};
+      float jetzt = id(pzem_energy).state;
+      float vorher = id(last_energy_kwh);
+      id(last_energy_kwh) = jetzt;
+      if (vorher == 0.0f) return 0.0f;
+      return (jetzt - vorher) * 1000.0f;
+    update_interval: 10s
+
+# ------------------------------------------
+# Ausgänge. Geschrieben werden sie NUR vom Regel-Takt (regelung.yaml)
+# bzw. die Heizung vom PID über heizung_pid_out.
+# ------------------------------------------
+output:
+  - platform: slow_pwm
+    id: heizung_ssr
+    pin: ${pin_heizung}
+    period: ${heizung_periode}
+    restart_cycle_on_state_change: false
+
+  - platform: ledc
+    id: luefter_pwm
+    pin:
+      number: ${pin_luefter}
+      inverted: ${luefter_invertiert}
+    frequency: 25000Hz
+    zero_means_zero: true
+
+  - platform: ledc
+    id: pumpe_pwm
+    pin: ${pin_pumpe}
+    frequency: 1000Hz
+    zero_means_zero: true
+
+  - platform: ledc
+    id: klappe_servo_pwm
+    pin: ${pin_servo}
+    frequency: 50Hz
+
+servo:
+  - id: klappe_servo
+    output: klappe_servo_pwm
+    min_level: 2.5%    # 0,5 ms = 0°
+    idle_level: 7.5%   # 1,5 ms
+    max_level: 12.5%   # 2,5 ms = 270°

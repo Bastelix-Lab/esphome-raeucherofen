@@ -1,0 +1,180 @@
+# ============================================
+# BASIS: Chip, Netzwerk, HA-Anbindung, Diagnose, Boot
+# ============================================
+esphome:
+  name: ${geraet_name}
+  friendly_name: ${geraet_anzeige}
+  comment: "FW ${fw_version} · ${fw_notes}"
+  project:
+    name: "bastelix.raeucherofen"
+    version: "${fw_version}"
+  build_flags:
+    - -DBOARD_HAS_PSRAM
+  on_boot:
+    priority: -100  # nach allen Komponenten (Globals, Numbers, Climate sind wiederhergestellt)
+    then:
+      - lambda: |-
+          // Das Climate stellt sonst den letzten Modus wieder her.
+          // Geheizt wird erst, wenn "Auto-Start Regelung" eingeschaltet wird.
+          auto call = id(pid_controller).make_call();
+          call.set_mode(CLIMATE_MODE_OFF);
+          call.perform();
+          id(heizung_ssr).set_level(0.0f);
+
+          // Lief beim Ausfall ein Programm? Dann in HA melden statt still neu zu starten.
+          if (id(programm_lief)) {
+            id(programm_unterbrochen) = true;
+            id(programm_lief) = false;
+            ESP_LOGW("boot", "Neustart während eines laufenden Programms – alles bleibt AUS");
+          }
+          if (id(safety_lockout)) {
+            ESP_LOGW("boot", "Safety-Lockout ist noch aktiv (Code %d) – erst quittieren", id(safety_code));
+          }
+          ESP_LOGI("boot", "FW ${fw_version} gestartet – Heizung AUS");
+          id(letzte_meldung).publish_state(id(programm_unterbrochen) ? "Neustart während Programm – alles aus"
+                                                                       : "Neustart – FW ${fw_version}");
+
+esp32:
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 16MB
+  framework:
+    type: arduino
+    version: recommended
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+# --------------------------------------------
+# Netzwerk
+# --------------------------------------------
+wifi:
+  ssid: !secret wifi_ssid_sky
+  password: !secret wifi_password_sky
+  reboot_timeout: 0s  # Ofen regelt autark weiter, kein Neustart bei WLAN-Ausfall
+  ap:
+    ssid: "Räucherofen Fallback"
+    password: !secret fallback_password
+
+captive_portal:
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Berlin
+    servers:
+      - 0.pool.ntp.org
+      - 1.pool.ntp.org
+      - 2.pool.ntp.org
+
+web_server:
+  port: 80
+  version: 3
+  local: true
+  auth:
+    type: digest
+    username: admin
+    password: !secret web_password
+  log: true
+
+api:
+  encryption:
+    key: !secret api_key
+  reboot_timeout: 0s  # kein Neustart, wenn HA nicht erreichbar ist
+  actions:
+    - action: set_temperature
+      variables:
+        temperature: float
+      then:
+        - number.set:
+            id: target_temp_set
+            value: !lambda "return temperature;"
+
+ota:
+  - platform: esphome
+    # Die laufende Firmware verlangt das Passwort. Umstieg auf 'encryption'
+    # erst, wenn diese Firmware drauf ist.
+    password: !secret ota_password
+
+logger:
+  level: INFO
+  logs:
+    sensor: WARN
+    modbus: WARN
+    climate: INFO
+
+# --------------------------------------------
+# Diagnose
+# --------------------------------------------
+debug:
+  update_interval: 60s
+
+sensor:
+  - platform: wifi_signal
+    name: "WiFi Signal"
+    id: wifi_signal_db
+    entity_category: diagnostic
+    update_interval: 60s
+
+  - platform: copy
+    source_id: wifi_signal_db
+    name: "WiFi Signal Prozent"
+    id: wifi_signal_percent
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    icon: mdi:wifi
+    filters:
+      - lambda: return std::min(std::max(2.0f * (x + 100.0f), 0.0f), 100.0f);
+
+  - platform: uptime
+    name: "Uptime"
+    id: uptime_sensor
+    entity_category: diagnostic
+
+  - platform: debug
+    free:
+      name: "Freier Heap"
+      id: free_heap
+      unit_of_measurement: "KB"
+      accuracy_decimals: 1
+      filters:
+        - multiply: 0.0009765625
+    loop_time:
+      name: "Loop Time"
+      id: loop_time
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Reset Grund"
+
+  - platform: wifi_info
+    mac_address:
+      name: "MAC Adresse"
+    ip_address:
+      name: "IP Adresse"
+
+  # zeigt ESPHome-Version, Config-Hash und Build-Zeit
+  - platform: version
+    name: "ESPHome Version"
+    entity_category: diagnostic
+    icon: mdi:application
+
+  - platform: template
+    name: "Firmware Stand"
+    entity_category: diagnostic
+    icon: mdi:tag-text
+    lambda: return {"${fw_version} · ${fw_notes}"};
+    update_interval: 60s
+
+binary_sensor:
+  - platform: status
+    name: "ESP32 Status"
+    entity_category: diagnostic
+
+switch:
+  - platform: restart
+    name: "ESP32 Neustart"
+    icon: mdi:restart
